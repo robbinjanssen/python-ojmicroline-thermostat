@@ -32,6 +32,8 @@ LOCAL_MODES = (
 )
 # A boost lasts an hour, as it does when the cloud API starts one.
 BOOST_DURATION = 60
+# What summer time adds to the time zone of a thermostat, in seconds.
+SUMMER_TIME = 3600
 
 
 class WD5LocalAPI(LocalAPI[WD5API, WD5Gateway]):
@@ -93,6 +95,12 @@ class WD5LocalAPI(LocalAPI[WD5API, WD5Gateway]):
             if not isinstance(time_zone, int):
                 msg = "The time zone of the thermostat is not known."
                 raise OJMicrolineError(msg)
+            # The time zone is the standard time, without summer time: the
+            # OWD5 thermostats of a tester in Sydney reported 36000 in the
+            # Australian summer. Whether summer time is on is a field of its
+            # own in the cloud API; only the cloud API tells it.
+            if known.get("DaylightSavingActive") is True:
+                time_zone += SUMMER_TIME
             try:
                 end = local_in(minutes, time_zone)
             except ValueError as error:

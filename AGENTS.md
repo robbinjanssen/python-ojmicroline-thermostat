@@ -180,6 +180,12 @@ work on a branch.
     (`LocalAPI._count()`), so the two never count the same report. The load
     a thermostat knows was a few percent above what a power meter saw;
     `set_load()` counts with a load of the caller's own.
+  - A WD5 time zone (`TimeZone`, 7.3) is the standard time: it stayed 36000
+    in the Australian summer. The end of a comfort hold or a boost on the
+    gateway adds an hour while the cloud API gives `DaylightSavingActive`
+    true. Where the thermostat itself tells summer time is not known yet;
+    `describe()` shows the numbers that could hold it, never text or the MAC
+    address of the device info.
 
 ## Tests
 
