@@ -1169,9 +1169,10 @@ def test_describe_never_shows_a_login_or_a_name() -> None:
 
 
 def test_describe_shows_the_numbers_of_the_device_info_and_the_clock() -> None:
-    """Unknown numbers show, to find where a thermostat tells summer time.
+    """Candidates for where a thermostat tells summer time show, as numbers.
 
-    Text does not, nor the MAC address: the history ends up in diagnostics.
+    Nothing else does, neither text nor the MAC address: the history ends up
+    in diagnostics.
     """
     info = encode_field(
         7,
@@ -1179,10 +1180,11 @@ def test_describe_shows_the_numbers_of_the_device_info_and_the_clock() -> None:
         + encode_field(2, b"Bad")
         + encode_field(3, 3600)
         + encode_field(6, 1)
+        + encode_field(9, 2100)
         + encode_field(11, b"text")
         + encode_field(16, b"\x00\x11\x22\x33\x44\x55")
-        + encode_field(16, 42)
-        + encode_field(17, 350),
+        + encode_field(17, 350)
+        + encode_field(20, 42),
     )
     assert describe(Message.parse(info)) == (
         "seq=None fields=7 zone=3600 load=350 7.6=1"

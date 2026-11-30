@@ -95,10 +95,12 @@ class WD5LocalAPI(LocalAPI[WD5API, WD5Gateway]):
             if not isinstance(time_zone, int):
                 msg = "The time zone of the thermostat is not known."
                 raise OJMicrolineError(msg)
-            # The time zone is the standard time, without summer time: the
-            # OWD5 thermostats of a tester in Sydney reported 36000 in the
-            # Australian summer. Whether summer time is on is a field of its
-            # own in the cloud API; only the cloud API tells it.
+            # The cloud API tells whether summer time is on in a field of its
+            # own, next to the time zone, so the time zone is taken to be the
+            # standard time. Not seen yet: a thermostat with summer time on.
+            # If its time zone turns out to include summer time, this hour
+            # makes a comfort hold or a boost last an hour too long; without
+            # it, a boost would end at once.
             if known.get("DaylightSavingActive") is True:
                 time_zone += SUMMER_TIME
             try:

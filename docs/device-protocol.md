@@ -432,17 +432,22 @@ Comfort for 240 minutes, set by the gateway at 22:58:01, ended at 02:58:01.
 Comfort for an hour, set in the app at 23:03, came from OJ's gateway with
 the end 00:03:00. The thermostat reported both ends as it was sent them.
 
-The time zone a thermostat reports (7.3, `TimeZone` in the cloud API) is its
-standard time, without summer time. Seen: two OWD5 thermostats of a tester in
-Sydney reported 36000 (UTC+10) on 22 November, in the Australian summer
-(UTC+11), and the cloud API gave `DaylightSavingActive` false for both. The
-cloud API has summer time in fields of its own: `DaylightSaving`, the setting,
-and `DaylightSavingActive`. So `WD5LocalAPI` adds an hour to the time zone for
-the end of a comfort hold or a boost while the cloud API gives
-`DaylightSavingActive` true. A heartbeat can hold a clock as well, 12 =
-{1 time, 2 time zone, 3 not known}: 12.2 was 3600 in November, and an OWD5
-logged by the ioBroker adapter had 12.3 = 0. `describe()` shows 12.2, 12.3
-and the numbers of the device info that are not interpreted, to find where a
+The cloud API has summer time in fields of its own, next to `TimeZone`:
+`DaylightSaving`, the setting, and `DaylightSavingActive`. `WD5LocalAPI`
+takes the time zone (7.3) to be the standard time, and adds an hour for the
+end of a comfort hold or a boost while the cloud API gives
+`DaylightSavingActive` true. That is an assumption: no thermostat with summer
+time on has been seen. Seen: two OWD5 thermostats of a tester in Sydney
+reported 36000 (UTC+10) on 22 November, in the Australian summer, with
+`DaylightSavingActive` false. For them summer time was not on, so this does
+not tell whether the time zone changes when it is. If it does, the hour is
+counted twice and a comfort hold or a boost lasts an hour too long; without
+it, a boost would end at once.
+
+A heartbeat can hold a clock as well, 12 = {1 time, 2 time zone, 3 not
+known}: 12.2 was 3600 in November, and an OWD5 logged by the ioBroker adapter
+had 12.3 = 0. `describe()` shows 12.2 and 12.3, and the device info fields
+7.6, 7.7, 7.10, 7.11, 7.13 and 7.14 when they hold a number, to find where a
 thermostat itself tells that summer time is on.
 
 Seen: the cloud does not take over a mode that the thermostat reports after a
@@ -465,7 +470,8 @@ only sends it itself when the cloud does not reach the thermostat.
   three OWD5 thermostats, also while the floor of one was heating, and 6.6
   and 6.7 were 0.
 - Summer time on a real thermostat. Not seen yet: `DaylightSavingActive`
-  true, and whether a thermostat in Sydney puts its clock forward at all.
+  true, and what the time zone of such a thermostat is. Nor whether a
+  thermostat in Sydney puts its clock forward at all.
   Not known: whether the cloud API still changes `DaylightSavingActive` for a
   thermostat in local mode, which it does not hear from, and which field of
   the thermostat tells it. A time zone west of UTC has not been seen either;

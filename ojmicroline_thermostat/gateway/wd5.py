@@ -106,7 +106,6 @@ _TELEMETRY_FLOOR = 3
 # house: 6.5 is 1 while the floor draws power and 0 while it does not. 6.4,
 # which the project this comes from reads as heating, stayed 0 there.
 _TELEMETRY_HEATING = 5
-_INFO_TIME = 1
 _INFO_NAME = 2
 _INFO_TIME_ZONE = 3
 _INFO_LOAD = 17
@@ -212,15 +211,14 @@ _STATE_SHOWN = frozenset(
         _STATE_FROST_PROTECTION,
     }
 )
-# The fields of the device info and of the clock that describe() leaves out:
-# what it interprets, the times, and the MAC address. Of the other fields it
-# only shows the numbers, to find where a thermostat tells that summer time is
-# on. 12.3 is a candidate: 0 in a heartbeat of an OWD5 in November.
-_INFO_MAC = 16
-_INFO_HIDDEN = frozenset(
-    {_INFO_TIME, _INFO_NAME, _INFO_TIME_ZONE, _INFO_MAC, _INFO_LOAD}
-)
-_CLOCK_HIDDEN = frozenset({_SERVER_TIME})
+# The fields of the device info and of the clock that describe() shows when
+# they hold a number, to find where a thermostat tells that summer time is on:
+# the device info fields that are not known, and the time zone of the clock
+# with the field after it (12.3 was 0 in a heartbeat of an OWD5 in November).
+# Only these: another field may hold something about the owner, and the
+# history ends up in diagnostics.
+_INFO_CANDIDATES = frozenset({6, 7, 10, 11, 13, 14})
+_CLOCK_CANDIDATES = frozenset({2, 3})
 
 
 @dataclass(frozen=True)
@@ -799,8 +797,8 @@ def describe(message: Message) -> str:
         unknown = [
             *_uninterpreted(message, FIELD_TELEMETRY, _TELEMETRY_SHOWN),
             *_uninterpreted(message, FIELD_STATE, _STATE_SHOWN),
-            *_uninterpreted(message, FIELD_DEVICE_INFO, _INFO_HIDDEN, numbers=True),
-            *_uninterpreted(message, FIELD_SERVER_TIME, _CLOCK_HIDDEN, numbers=True),
+            *_numbers_of(message, FIELD_DEVICE_INFO, _INFO_CANDIDATES),
+            *_numbers_of(message, FIELD_SERVER_TIME, _CLOCK_CANDIDATES),
         ]
     except ValueError:
         return " ".join([*parts, "undecodable"])
@@ -926,24 +924,24 @@ def _shown(name: str, value: Any) -> str:
     return str(value)
 
 
-def _uninterpreted(
-    message: Message,
-    number: int,
-    interpreted: frozenset[int],
-    *,
-    numbers: bool = False,
-) -> list[str]:
-    """Show the fields of a nested message that are not interpreted.
+def _numbers_of(message: Message, number: int, candidates: frozenset[int]) -> list[str]:
+    """Show some fields of a nested message, only those that hold a number."""
+    nested = _nested(message, number)
+    return [
+        f"{number}.{field}={value}"
+        for field in sorted(candidates)
+        if (value := nested.varint(field)) is not None
+    ]
 
-    With numbers, only the fields that hold a number are shown, so no text a
-    field may hold reaches a log.
-    """
+
+def _uninterpreted(
+    message: Message, number: int, interpreted: frozenset[int]
+) -> list[str]:
+    """Show the fields of a nested message that are not interpreted."""
     parts = []
     shown = set(interpreted)
     nested = _nested(message, number)
     for field in sorted(nested.fields, key=lambda field: field.number):
-        if numbers and not isinstance(field.value, int):
-            continue
         if field.number not in shown:
             shown.add(field.number)
             parts.append(f"{number}.{field.number}={brief(field.value)}")
