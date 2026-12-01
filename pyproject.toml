@@ -39,18 +39,18 @@ dev = [
     "aresponses==3.0.0",
     "codespell==2.4.3",
     "covdefaults==2.3.0",
-    "coverage[toml]==7.16.2",
+    "coverage[toml]==7.18.0",
     "freezegun==1.5.5",
     "mypy==2.4.1",
-    "prek==0.5.5",
-    "pylint==4.1.2",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "prek==0.5.12",
+    "pylint==4.1.5",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "pytz==2026.5",
-    "ruff==0.16.10",
+    "pytz==2026.6",
+    "ruff==0.17.6",
     "trustme==1.2.1",
-    "types-pytz==2026.5.0.20261006",
+    "types-pytz==2026.6.0.20261122",
     "yamllint==1.38.0",
 ]
 
@@ -163,5 +163,5 @@ known-first-party = ["ojmicroline_thermostat"]
 max-complexity = 25
 
 [build-system]
-requires = ["uv_build>=0.12.23,<0.13"]
+requires = ["uv_build>=0.13.10,<0.14"]
 build-backend = "uv_build"
