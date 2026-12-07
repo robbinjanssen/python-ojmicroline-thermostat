@@ -312,6 +312,39 @@ async def test_temperature_outside_the_limits_is_refused(
 
 
 @pytest.mark.parametrize(
+    ("summer_time", "time_zone"),
+    # The time zone is the standard time; the cloud API tells summer time.
+    [(False, 3600), (True, 7200), (None, 3600)],
+)
+async def test_end_counts_summer_time(
+    api: WD5LocalAPI,
+    gateway: WD5Gateway,
+    monkeypatch: pytest.MonkeyPatch,
+    summer_time: bool | None,  # noqa: FBT001 - a parameter of the test
+    time_zone: int,
+) -> None:
+    """A comfort hold ends in the time the thermostat shows, also in summer."""
+    asked: list[tuple[int, int]] = []
+
+    def local_in(length: int, zone: int) -> datetime:
+        asked.append((length, zone))
+        return END
+
+    monkeypatch.setattr(wd5_local, "local_in", local_in)
+    _report(gateway, SERIAL, Online=True)
+    thermostat = await _thermostat(api)
+    snapshot = api._snapshot[SERIAL]  # pylint: disable=protected-access
+    if summer_time is None:
+        del snapshot["DaylightSavingActive"]
+    else:
+        snapshot["DaylightSavingActive"] = summer_time
+
+    assert await api.set_regulation_mode(thermostat, REGULATION_COMFORT, 2400, 90)
+    assert await api.set_regulation_mode(thermostat, REGULATION_BOOST, None, 90)
+    assert asked == [(90, time_zone), (60, time_zone)]
+
+
+@pytest.mark.parametrize(
     ("time_zone", "error"),
     [(None, "not known"), ("3600", "not known"), (86400, "impossible time zone")],
 )

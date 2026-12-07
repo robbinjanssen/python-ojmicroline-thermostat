@@ -1128,7 +1128,8 @@ def test_describe_logged_messages() -> None:
     )
     # As the gateway logged it; the unknown fields show next to the flag.
     assert describe(Message.parse(HEATING_HEARTBEAT)) == (
-        "seq=6632 fields=1,4,6,12 room=20.98C floor=23.85C heating=1 6.4=0 6.6=0 6.7=0"
+        "seq=6632 fields=1,4,6,12 room=20.98C floor=23.85C heating=1 6.4=0 6.6=0 6.7=0 "
+        "12.2=3600"
     )
     assert describe(Message.parse(UPLOAD)) == (
         "seq=13 fields=1,4,7,9 mode=1 (schedule) vacation=0 zone=3600 9.8=1 9.9=0"
@@ -1165,6 +1166,35 @@ def test_describe_never_shows_a_login_or_a_name() -> None:
 
     info = encode_field(7, encode_field(2, b"Bad") + encode_field(17, 350))
     assert describe(Message.parse(info)) == "seq=None fields=7 load=350"
+
+
+def test_describe_shows_the_numbers_of_the_device_info_and_the_clock() -> None:
+    """Candidates for where a thermostat tells summer time show, as numbers.
+
+    Nothing else does, neither text nor the MAC address: the history ends up
+    in diagnostics.
+    """
+    info = encode_field(
+        7,
+        encode_field(1, 847837681)
+        + encode_field(2, b"Bad")
+        + encode_field(3, 3600)
+        + encode_field(6, 1)
+        + encode_field(9, 2100)
+        + encode_field(11, b"text")
+        + encode_field(16, b"\x00\x11\x22\x33\x44\x55")
+        + encode_field(17, 350)
+        + encode_field(20, 42),
+    )
+    assert describe(Message.parse(info)) == (
+        "seq=None fields=7 zone=3600 load=350 7.6=1"
+    )
+    # The clock of a heartbeat of an OWD5 whose relay could not reach OJ's
+    # gateway, as patricknitsch logged it on 14 November.
+    clock = encode_field(
+        12, encode_field(1, 847967446) + encode_field(2, 3600) + encode_field(3, 0)
+    )
+    assert describe(Message.parse(clock)) == "seq=None fields=12 12.2=3600 12.3=0"
 
 
 def test_describe_unknown_modes_and_fields() -> None:
