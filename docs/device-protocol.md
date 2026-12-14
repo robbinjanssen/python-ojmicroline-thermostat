@@ -305,7 +305,10 @@ connection 5 seconds after the fourth (see [Transport](#transport)). After 6
 seconds the gateway answers the heartbeat and the one that was sent again. An
 OWD5 thermostat sends its next report 30 seconds after one that was not
 answered, so after 20 seconds the gateway answers it before that. OJ's
-gateway answers within a fraction of a second.
+gateway usually answers within a fraction of a second; it once took 3.6
+seconds to answer the login of a WG4 thermostat, which leaves the 6 seconds
+of the WG4 series little room. A WG4 thermostat that is taken over while OJ's
+gateway is there only loses the vendor's app until the next retry.
 
 Not seen on a real thermostat, only with the fakes of the tests:
 

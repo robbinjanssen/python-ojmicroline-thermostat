@@ -69,8 +69,8 @@ READBACK_TIMEOUT = 90.0
 # How long OJ's gateway gets to answer a message of a relayed thermostat
 # before the thermostat is answered locally. Seen: a thermostat sends a
 # heartbeat that is not acknowledged again after 5 seconds, and closes the
-# connection 5 seconds after the fourth. OJ's gateway answers within a
-# fraction of a second.
+# connection 5 seconds after the fourth. OJ's gateway usually answers within
+# a fraction of a second, but once took 3.6 seconds to answer a login.
 UPSTREAM_ANSWER_TIMEOUT = 6.0
 
 
