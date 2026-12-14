@@ -262,6 +262,64 @@ attempt. Seen: with a wait of 10 seconds on every new
 connection, a thermostat was never answered while OJ's gateway was
 unreachable, because it gives up on its login sooner than that.
 
+### When OJ's gateway falls silent
+
+Seen on 22 November 2026 by a tester, for two OWD5 thermostats with firmware
+1013W220 in relay mode
+([issue 485 of the integration](https://github.com/robbinjanssen/home-assistant-ojmicroline-thermostat/issues/485)):
+a firewall rule that dropped the traffic to OJ's gateway left the open
+connection silent, without a reset, and the gateway still reported OJ's
+gateway as connected. The thermostats went from a report every minute to one
+every 30 seconds, closed their connection after about 90 seconds and were
+offline until they connected again, between 6 and 45 seconds later. Their
+next login was then answered locally.
+
+OJ's gateway answers every message of a thermostat that wants an answer. Seen
+for the WD5 series, where every message with 4 = 1 was answered. For the WG4
+series its acknowledgements were seen (see [Sequence numbers](#sequence-numbers)),
+and a thermostat repeats a heartbeat that is not acknowledged; that every
+kind of message is answered is assumed. So the gateway notes each such
+message that it passes on, in the order it goes up, and matches an answer of
+OJ's gateway with the oldest message that has its number. The numbers are the
+thermostat's, which can equal those of OJ's gateway and this one, so they
+are never matched by number alone. What went up before the message that was
+answered counts as answered as well: OJ's gateway answers in order, and an
+answer tells that it is there.
+
+A message that stays unanswered for 6 seconds (WG4) or 20 seconds (WD5) tells
+that OJ's gateway fell silent. The gateway then hangs up on OJ's gateway,
+answers the messages it left unanswered as it would answer them locally, and
+answers the thermostat locally from then on, on the same connection: the
+thermostat stays connected. An answer of OJ's gateway that would still come
+is not passed on, as the thermostat had its answer. This is logged as a
+warning. As after a login that OJ's gateway did not answer, a new connection
+of the thermostat is answered locally at once for five minutes, and the
+gateway tries OJ's gateway every five minutes and disconnects the thermostat
+once its login is answered, so it is relayed again. A WG4 thermostat without
+a profile cannot be answered locally and stays relayed, as before; a warning
+tells that too.
+
+The limits stay below what the thermostat waits: a WG4 thermostat sends a
+heartbeat that is not acknowledged again after 5 seconds, and closes the
+connection 5 seconds after the fourth (see [Transport](#transport)). After 6
+seconds the gateway answers the heartbeat and the one that was sent again. An
+OWD5 thermostat sends its next report 30 seconds after one that was not
+answered, so after 20 seconds the gateway answers it before that. OJ's
+gateway answers within a fraction of a second.
+
+Not seen on a real thermostat, only with the fakes of the tests:
+
+- the switch itself, for both series;
+- whether a WG4 thermostat accepts the acknowledgement of a heartbeat that it
+  already sent again with the next number, which it gets when the gateway
+  answers both;
+- that OJ's gateway answers the messages of a thermostat in the order they
+  came, and answers every kind of message that wants an answer: one it
+  never answers would make the gateway take the thermostat over while OJ's
+  gateway is there, unless a later message is answered first;
+- what OJ's cloud counts of the messages it left unanswered: they went up
+  while the thermostat was relayed, so `on_usage` does not count them either.
+
 ### What the cloud makes of a command of the gateway
 
 Reported on 18 November, for a WG4 thermostat with firmware 1012M201 in relay
@@ -297,6 +355,8 @@ These need a real thermostat to answer.
   does, local mode repeats old settings at every reconnect.
 - Do firmware updates use this connection?
 - Which gateway host do thermostats of other brands and regions connect to?
+- Does a thermostat notice that the gateway took it over from a silent OJ
+  gateway? See [When OJ's gateway falls silent](#when-ojs-gateway-falls-silent).
 - How does OJ's cloud count the energy usage of a WG4 thermostat? For the WD5
   series it is the minutes of heating times the load, see
   [WD5 series](#wd5-series). The library counts the reports of a WG4
