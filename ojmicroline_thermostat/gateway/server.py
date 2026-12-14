@@ -310,6 +310,19 @@ def _unanswered() -> deque[_Sent]:
 
 
 @dataclass(eq=False)
+class _Report:
+    """A message of a relayed thermostat that OJ's gateway has to answer."""
+
+    sequence: int | None
+    message: Message
+    sent_at: float
+
+
+def _awaiting() -> deque[_Report]:
+    return deque(maxlen=_MAX_UNANSWERED)
+
+
+@dataclass(eq=False)
 class _Link:
     """The connection of one thermostat.
 
@@ -325,6 +338,10 @@ class _Link:
     # thermostat answers in that order, which tells whose answer it is when
     # OJ's gateway and this one used the same number.
     unanswered: deque[_Sent] = field(default_factory=_unanswered)
+    # What the thermostat sent OJ's gateway that it still has to answer, in
+    # the order it went up. The numbers are the thermostat's, which those of
+    # OJ's gateway and this one can equal, so an answer is matched by order.
+    awaiting: deque[_Report] = field(default_factory=_awaiting)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -474,6 +491,23 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     @abstractmethod
     def _expects_answer(self, message: Message) -> bool:
         """Tell whether a thermostat answers this message of OJ's gateway."""
+
+    @abstractmethod
+    def _wants_answer(self, message: Message) -> bool:
+        """Tell whether OJ's gateway answers this message of a thermostat.
+
+        Every such message gets an answer from _reply() once the thermostat
+        is answered locally.
+        """
+
+    @abstractmethod
+    def _answer_timeout(self) -> float:
+        """Return how long OJ's gateway gets to answer a relayed thermostat.
+
+        A thermostat whose message stays unanswered that long is answered
+        locally from then on; see _fall_back(). It has to stay well below
+        what the thermostat waits before it gives up on the connection.
+        """
 
     @abstractmethod
     def _can_answer(self, serial: str) -> bool:
@@ -745,7 +779,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             if upstream is None:
                 await self._answer(reader, link, login)
             else:
-                await self._relay(reader, link, *upstream)
+                await self._relay(reader, link, login, *upstream)
         except _HandshakeError:
             pass  # _secure() told why.
         except TimeoutError:
@@ -1015,20 +1049,26 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         self._set_upstream(UpstreamStatus.CONNECTED)
         return reader, writer, first
 
-    async def _relay(
+    async def _relay(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-arguments
         self,
         reader: asyncio.StreamReader,
         link: _LinkT,
+        login: bytes,
         upstream_reader: asyncio.StreamReader,
         upstream_writer: asyncio.StreamWriter,
         first: bytes,
     ) -> None:
         """Pass a connection on to OJ's gateway, until either side closes it.
 
+        When OJ's gateway stops answering, the thermostat is answered locally
+        on the same connection from then on, and OJ's gateway is tried again
+        as for a thermostat that it did not answer at its login.
+
         Args:
         ----
             reader: The connection of the thermostat.
             link: The thermostat.
+            login: The login of the thermostat, to try OJ's gateway again.
             upstream_reader: The connection to OJ's gateway, which has the
                 login.
             upstream_writer: The same connection, to write to.
@@ -1038,30 +1078,117 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         link.upstream = upstream_writer
         self._connected(link)
         await self._hand_down(link, first)
-        pumps = [
-            asyncio.create_task(self._pass_up(reader, link, upstream_writer)),
-            asyncio.create_task(self._pass_down(upstream_reader, link)),
-        ]
+        up = asyncio.create_task(self._pass_up(reader, link))
+        down = asyncio.create_task(self._pass_down(upstream_reader, link))
+        tasks = [up, down]
         try:
-            done, _ = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+            ended = await self._watch_upstream(link, up, down)
+            if ended is None:
+                # _pass_up() answers the thermostat from now on.
+                tasks.append(self._start_retry(link, login))
+                await asyncio.wait([up])
+                ended = up
         finally:
-            for pump in pumps:
-                pump.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         # A pump only ends with an error: the one that ended the relay.
-        next(iter(done)).result()
+        ended.result()
 
-    async def _pass_up(
-        self,
-        reader: asyncio.StreamReader,
-        link: _LinkT,
-        upstream: asyncio.StreamWriter,
-    ) -> None:
-        """Pass the messages of a thermostat on to OJ's gateway."""
+    async def _watch_upstream(
+        self, link: _LinkT, up: asyncio.Task[None], down: asyncio.Task[None]
+    ) -> asyncio.Task[None] | None:
+        """Wait for a pump to end, and for OJ's gateway to fall silent.
+
+        OJ's gateway answers every message of a thermostat that wants an
+        answer. The first one that stays unanswered for _answer_timeout()
+        tells that it no longer does, also while its connection looks open.
+
+        Returns
+        -------
+            The pump that ended; None once the thermostat is answered locally.
+
+        """
+        loop = asyncio.get_running_loop()
+        limit = self._answer_timeout()
+        while True:
+            # Without a message to wait for, nothing can be late before the
+            # limit has passed: one that goes up now is due after it.
+            due = link.awaiting[0].sent_at + limit if link.awaiting else None
+            wait = limit if due is None else max(due - loop.time(), 0.0)
+            done, _ = await asyncio.wait(
+                (up, down), timeout=wait, return_when=asyncio.FIRST_COMPLETED
+            )
+            if done:
+                return next(iter(done))
+            if (
+                link.awaiting
+                and loop.time() - link.awaiting[0].sent_at >= limit
+                and await self._fall_back(link, down)
+            ):
+                return None
+
+    async def _fall_back(self, link: _LinkT, down: asyncio.Task[None]) -> bool:
+        """Answer a thermostat locally that OJ's gateway left unanswered.
+
+        The thermostat should not notice: what OJ's gateway did not answer
+        is answered here, and the connection stays open. A thermostat that
+        cannot be answered here stays relayed, as before.
+
+        Returns
+        -------
+            Whether the thermostat is answered locally from now on.
+
+        """
+        loop = asyncio.get_running_loop()
+        reports = list(link.awaiting)
+        link.awaiting.clear()
+        waited = loop.time() - reports[0].sent_at
+        if not self._can_answer(link.serial):
+            self._event(
+                "OJ's gateway did not answer thermostat %s for %.1f seconds; "
+                "without a profile it stays relayed",
+                link.serial,
+                waited,
+                level=logging.WARNING,
+            )
+            return False
+        # Nothing of OJ's gateway reaches the thermostat from here on: an
+        # answer that still comes would be its second. The pump cannot run
+        # again once it is cancelled, also when a frame has just arrived.
+        down.cancel()
+        upstream, link.upstream = link.upstream, None
+        cast("asyncio.StreamWriter", upstream).close()
+        self._event(
+            "OJ's gateway did not answer thermostat %s for %.1f seconds; it is "
+            "answered locally from now on (messages left unanswered: %s)",
+            link.serial,
+            waited,
+            len(reports),
+            # Also without debug logging: the thermostat is no longer relayed.
+            level=logging.WARNING,
+        )
+        # As for a login without an answer: a new connection of this
+        # thermostat does not wait for OJ's gateway either.
+        self._login_failed_at[link.serial] = loop.time()
+        self._set_upstream(UpstreamStatus.UNREACHABLE)
+        answers = (self._reply(link, report.message) for report in reports)
+        await self._write(link, b"".join(answer or b"" for answer in answers))
+        return True
+
+    async def _pass_up(self, reader: asyncio.StreamReader, link: _LinkT) -> None:
+        """Pass the messages of a thermostat on to OJ's gateway.
+
+        Once OJ's gateway fell silent, see _fall_back(), they are answered
+        locally instead.
+        """
         while True:
             async with asyncio.timeout(IDLE_TIMEOUT):
                 body = await read_frame(reader)
-            if self._pass_on(link, body):
+            upstream = link.upstream
+            if upstream is None:
+                await self._serve_message(link, Message.parse(body))
+            elif self._pass_on(link, body):
                 upstream.write(encode_frame(body))
                 await upstream.drain()
 
@@ -1097,6 +1224,15 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
                 link.serial,
                 error,
             )
+        if self._wants_answer(message):
+            # Noted before it goes up, so that an answer is always matched.
+            link.awaiting.append(
+                _Report(
+                    message.varint(_FIELD_SEQUENCE),
+                    message,
+                    asyncio.get_running_loop().time(),
+                )
+            )
         return True
 
     async def _pass_down(self, upstream: asyncio.StreamReader, link: _LinkT) -> None:
@@ -1113,6 +1249,8 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             message = None
         # Noted before it is sent, so the order of the answers holds.
         sent = None if message is None else self._expect(link, message)
+        if message is not None and self._is_answer(message):
+            self._upstream_answered(link, message)
         link.writer.write(frame)
         # The message is on its way; what follows only looks at it.
         if message is None or not self._inspect(link, frame, message):
@@ -1127,6 +1265,22 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             # _delivered(); until then a command starts from it as well.
             sent.message = message
         await link.writer.drain()
+
+    @staticmethod
+    def _upstream_answered(link: _Link, message: Message) -> None:
+        """Match an answer of OJ's gateway with what the thermostat sent it.
+
+        OJ's gateway answers in the order the messages went up, so the answer
+        belongs to the oldest message with its number. What went up before
+        that message will not be answered any more: OJ's gateway is there,
+        which is all that matters here.
+        """
+        sequence = message.varint(_FIELD_SEQUENCE)
+        for index, report in enumerate(link.awaiting):
+            if report.sequence == sequence:
+                for _ in range(index + 1):
+                    link.awaiting.popleft()
+                return
 
     def _inspect(self, link: _LinkT, frame: bytes, message: Message) -> bool:
         """Look at a message of OJ's gateway; False if it cannot be decoded."""

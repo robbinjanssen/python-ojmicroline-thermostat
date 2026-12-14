@@ -275,6 +275,8 @@ class FakeCloud:
         # Take a connection and never answer, or hang up at the login.
         self.silent = False
         self.hangs_up_at_login = False
+        # The answers it kept back while it was silent, see answer_late().
+        self.held: list[tuple[asyncio.StreamWriter, bytes]] = []
         self._context = context
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
@@ -311,6 +313,16 @@ class FakeCloud:
         writer.write(encode_frame(message))
         await writer.drain()
 
+    async def answer_late(self) -> None:
+        """Send the answers it kept back while it was silent."""
+        held, self.held = self.held, []
+        for writer, answer in held:
+            # The gateway may have hung up by now.
+            if writer.is_closing():
+                continue
+            writer.write(answer)
+            await writer.drain()
+
     async def _handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -327,8 +339,6 @@ class FakeCloud:
                 self.received.append(message)
                 if self.hangs_up_at_login:
                     break
-                if self.silent:
-                    continue
                 sequence = message.varint(1) or 0
                 kind = message.varint(2)
                 if 6 in message:
@@ -346,6 +356,9 @@ class FakeCloud:
                     continue
                 else:
                     answer = encode_frame(acknowledgement(sequence))
+                if self.silent:
+                    self.held.append((writer, answer))
+                    continue
                 writer.write(answer)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):

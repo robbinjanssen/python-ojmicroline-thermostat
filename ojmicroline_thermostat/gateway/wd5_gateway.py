@@ -56,6 +56,13 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
 
+# How long OJ's gateway gets to answer a message of a relayed thermostat
+# before the thermostat is answered locally. Seen: an OWD5 thermostat whose
+# messages went unanswered sent one every 30 seconds instead of every minute,
+# and closed the connection after about 90 seconds. OJ's gateway answers
+# within a fraction of a second.
+UPSTREAM_ANSWER_TIMEOUT = 20.0
+
 
 @dataclass(eq=False)
 class _WD5Link(_Link):
@@ -225,6 +232,12 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
 
     def _expects_answer(self, message: Message) -> bool:
         return wants_answer(message)
+
+    def _wants_answer(self, message: Message) -> bool:
+        return wants_answer(message)
+
+    def _answer_timeout(self) -> float:
+        return UPSTREAM_ANSWER_TIMEOUT
 
     def _can_answer(self, serial: str) -> bool:  # noqa: ARG002 - every thermostat
         return True
