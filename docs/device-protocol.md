@@ -495,6 +495,33 @@ Comfort for 240 minutes, set by the gateway at 22:58:01, ended at 02:58:01.
 Comfort for an hour, set in the app at 23:03, came from OJ's gateway with
 the end 00:03:00. The thermostat reported both ends as it was sent them.
 
+The cloud API has summer time in fields of its own, next to `TimeZone`:
+`DaylightSaving`, the setting, and `DaylightSavingActive`. Whether the time
+zone (7.3) includes summer time while it is on is not known, so
+`WD5LocalAPI` lets the clock of the thermostat decide. The login holds that
+clock (5.5), without its day; the gateway reports how far it is from UTC as
+`ClockOffset` (`clock_offset()`). The end of a comfort hold or a boost uses
+the time zone, or the time zone plus an hour, whichever the clock is within
+two minutes of (`thermostat_time_zone()`). A clock that is neither, such as
+one that was not set yet after a power cut, does not count; then the time
+zone is taken to be the standard time, with an hour added while the cloud API
+gives `DaylightSavingActive` true.
+
+Seen: the login clock of an OWD5 was 06:14:51 in a capture of the ioBroker
+adapter, an hour ahead of UTC in winter. Seen: two OWD5 thermostats of a
+tester in Sydney reported 36000 (UTC+10) on 22 November, in the Australian
+summer, with `DaylightSavingActive` false, and on 14 December the display of
+one of them showed 11:12 at 12:12 local time: it keeps standard time all
+year. The paper manual of a German MWD5 says summer time only works in
+Europe and North America. Not seen: a thermostat with summer time on, so the
+clock has not yet decided between the two on a real thermostat.
+
+A heartbeat can hold a clock as well, 12 = {1 time, 2 time zone, 3 not
+known}: 12.2 was 3600 in November, and an OWD5 logged by the ioBroker adapter
+had 12.3 = 0. `describe()` shows 12.2 and 12.3, and the device info fields
+7.6, 7.7, 7.10, 7.11, 7.13 and 7.14 when they hold a number, to find where a
+thermostat itself tells that summer time is on.
+
 Seen: the cloud does not take over a mode that the thermostat reports after a
 command of the gateway. The gateway set a thermostat from comfort back to the
 schedule, and the thermostat said so to OJ's gateway, which acknowledged it.
@@ -514,13 +541,13 @@ only sends it itself when the cloud does not reach the thermostat.
   in which 6.4 and 6.5 were both 1. Seen: 6.4 was 0 in every heartbeat of
   three OWD5 thermostats, also while the floor of one was heating, and 6.6
   and 6.7 were 0.
-- Whether the time zone a thermostat reports (7.3) includes summer time.
-  Seen: 3600 in November, in Central European time. The end of a comfort
-  hold or a boost is written in the local time of the thermostat, so an hour
-  of difference would show there in summer. The ioBroker adapter computes
-  the end the same way, was used through a summer, and names 3600 and 7200
-  as time zones, which suggests that the time zone does include it. A time zone west of UTC has not
-  been seen either; it is read as a negative number.
+- Summer time on a real thermostat. Not seen yet: `DaylightSavingActive`
+  true, what the time zone of such a thermostat is, and whether its login
+  clock shows summer time. A thermostat in Sydney does not put its clock
+  forward. Not known: whether the cloud API still changes `DaylightSavingActive` for a
+  thermostat in local mode, which it does not hear from, and which field of
+  the thermostat tells it. A time zone west of UTC has not been seen either;
+  it is read as a negative number.
 - Which fields of a state OJ's gateway always sends. Its logged commands
   differ: one for the manual mode had no vacation and no boost.
 - Which hostnames the thermostats of other brands connect to.

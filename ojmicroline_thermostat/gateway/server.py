@@ -480,6 +480,13 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     def _login_serial(self, message: Message) -> str | None:
         """Return the serial number in a login; None if it is not a login."""
 
+    def _logged_in(self, link: _LinkT, login: Message) -> None:
+        """Look at the login of a thermostat, once its connection exists.
+
+        It runs before OJ's gateway is tried, in relay mode as well, and must
+        not wait on anything.
+        """
+
     @abstractmethod
     def _describe(self, message: Message) -> str:
         """Summarise a message for the log, without what must stay private."""
@@ -773,6 +780,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
                 self._event("Refusing %s: it is not on the account", who)
                 return
             link = self._new_link(serial, writer)
+            self._logged_in(link, Message.parse(login))
             upstream = None
             if self.mode is GatewayMode.RELAY and self._upstream_is_worth_trying(link):
                 upstream = await self._login_upstream(link, login)

@@ -8,7 +8,7 @@ those of an OWD5 thermostat; test_gateway_wd5.py holds the captured ones.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -84,15 +84,17 @@ KNOWN = {
 }
 
 
-def login(serial: str = SERIAL) -> bytes:
+def login(serial: str = SERIAL, *, clock: bool = True) -> bytes:
     """Build a login like the thermostat's: serial, type, firmware, clock."""
-    clock = encode_field(1, 9) + encode_field(2, 30) + encode_field(3, 0)
     about = (
         encode_field(1, serial.encode())
         + encode_field(2, 3)
         + encode_field(3, b"1013W220")
-        + encode_field(5, clock)
     )
+    if clock:
+        about += encode_field(
+            5, encode_field(1, 9) + encode_field(2, 30) + encode_field(3, 0)
+        )
     return encode_field(1, 1) + encode_field(4, 1) + encode_field(5, about)
 
 
@@ -153,9 +155,19 @@ def test_brands_share_one_gateway() -> None:
 
 
 async def test_local_session(
-    gateway: WD5Gateway, events: Events, connect: Callable[[], Any]
+    gateway: WD5Gateway,
+    events: Events,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The gateway answers a thermostat by itself, without anything recorded."""
+    clocks: list[time] = []
+
+    def clock_offset(clock: time) -> int:
+        clocks.append(clock)
+        return 3600
+
+    monkeypatch.setattr(gateway_wd5, "clock_offset", clock_offset)
     thermostat: FakeThermostat = await connect()
     await thermostat.send(login())
 
@@ -168,7 +180,9 @@ async def test_local_session(
     assert request.message(10) is not None
     assert gateway.connected == {SERIAL}
     assert not gateway.is_relayed(SERIAL)
-    assert events == [(SERIAL, {"Online": True})]
+    # How far the clock in the login is from UTC is reported first.
+    assert clocks == [time(9, 30)]
+    assert events == [(SERIAL, {"ClockOffset": 3600}), (SERIAL, {"Online": True})]
 
     # The thermostat acknowledges the request, which needs no answer, and
     # uploads. Every message that wants an answer gets one with the time.
@@ -178,7 +192,7 @@ async def test_local_session(
         answer = await thermostat.receive()
         assert (answer.varint(1), answer.varint(3)) == (sequence, 1)
         assert 12 in answer
-    assert events[1:] == [
+    assert events[2:] == [
         (SERIAL, {"ThermostatName": "Bad", "TimeZone": 3600}),
         (SERIAL, {"RegulationMode": REGULATION_SCHEDULE, "ManualModeSetpoint": 2150}),
         (SERIAL, {"RoomTemperature": 2150, "FloorTemperature": 2300, "Heating": True}),
@@ -189,11 +203,25 @@ async def test_local_session(
     await thermostat.send(encode_field(1, 5) + encode_field(12, encode_field(1, 7)))
     await thermostat.send(HEARTBEAT)
     assert (await thermostat.receive()).varint(1) == 4
-    assert len(events) == 5
+    assert len(events) == 6
 
     history = "\n".join(gateway.history)
+    assert f"Thermostat {SERIAL} keeps its clock +3600 seconds from UTC" in history
     assert f"Thermostat {SERIAL} logged in; it is answered locally" in history
     assert f"Thermostat (thermostat {SERIAL}): seq=4 fields=1,4,6" in history
+
+
+async def test_login_without_a_clock(
+    gateway: WD5Gateway, events: Events, connect: Callable[[], Any]
+) -> None:
+    """A login without a clock is answered, and no offset is reported."""
+    thermostat: FakeThermostat = await connect()
+    await thermostat.send(login(clock=False))
+    assert (await thermostat.receive()).varint(1) == 1
+    await thermostat.receive()
+    assert gateway.connected == {SERIAL}
+    assert events == [(SERIAL, {"Online": True})]
+    assert "keeps its clock" not in "\n".join(gateway.history)
 
 
 async def test_other_logins_are_refused(connect: Callable[[], Any]) -> None:

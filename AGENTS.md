@@ -194,6 +194,16 @@ work on a branch.
     (`LocalAPI._count()`), so the two never count the same report. The load
     a thermostat knows was a few percent above what a power meter saw;
     `set_load()` counts with a load of the caller's own.
+  - The end of a WD5 comfort hold or boost is in the clock of the
+    thermostat. Whether its time zone (`TimeZone`, 7.3) includes summer time
+    is not known, so the clock in its login (5.5, reported as `ClockOffset`)
+    decides between the time zone and the time zone plus an hour
+    (`thermostat_time_zone()`). Without a clock that matches one of them, the
+    time zone is taken to be the standard time and an hour is added while
+    `DaylightSavingActive` is true. No thermostat with summer time on has
+    been seen, so do not present either as verified. `describe()` shows only the numbers of the fields that could tell it
+    (`_INFO_CANDIDATES`, `_CLOCK_CANDIDATES`), never other fields of the
+    device info: they may hold something about the owner.
 
 ## Tests
 
