@@ -39,6 +39,7 @@ from ojmicroline_thermostat.gateway.wd5 import (
     Vacation,
     answer,
     changed_state,
+    clock_offset,
     command,
     completed_state,
     decode_date,
@@ -639,6 +640,33 @@ def test_encode_dates() -> None:
     assert encode_date(local) == _day(2026, 11, 13)
 
 
+@pytest.mark.parametrize(
+    ("clock", "moment", "offset"),
+    [
+        # The real login above: 06:14:51 on the clock of a thermostat at UTC+1.
+        (time(6, 14, 51), datetime(2026, 11, 13, 5, 14, 51, tzinfo=UTC), 3600),
+        (time(15, 10), datetime(2026, 11, 13, 13, 10, tzinfo=UTC), 7200),
+        # Past midnight on the clock, not yet in UTC, and the other way round.
+        (time(0, 30), datetime(2026, 11, 13, 23, 30, tzinfo=UTC), 3600),
+        (time(19, 0), datetime(2026, 11, 14, 0, 0, tzinfo=UTC), -18000),
+        # Whatever the time zone of the moment itself, and a clock that drifts.
+        (time(15, 11, 30), datetime(2026, 11, 13, 14, 10, tzinfo=ZONE), 7290),
+        # Half a day away either way is the most the clock tells.
+        (time(1, 0), datetime(2026, 11, 13, 13, 0, tzinfo=UTC), -43200),
+        (time(0, 59, 59), datetime(2026, 11, 13, 13, 0, tzinfo=UTC), 43199),
+    ],
+)
+def test_clock_offset(clock: time, moment: datetime, offset: int) -> None:
+    """How far the clock of a thermostat is ahead of UTC, without its day."""
+    assert clock_offset(clock, moment) == offset
+
+
+@freeze_time("2026-11-13 05:14:51")
+def test_clock_offset_defaults_to_now() -> None:
+    """Without a moment the current time is used."""
+    assert clock_offset(time(6, 14, 51)) == 3600
+
+
 def test_local_in() -> None:
     """The local time of the thermostat is UTC plus its time zone."""
     moment = datetime(2026, 11, 13, 13, 10, tzinfo=UTC)
@@ -1128,7 +1156,8 @@ def test_describe_logged_messages() -> None:
     )
     # As the gateway logged it; the unknown fields show next to the flag.
     assert describe(Message.parse(HEATING_HEARTBEAT)) == (
-        "seq=6632 fields=1,4,6,12 room=20.98C floor=23.85C heating=1 6.4=0 6.6=0 6.7=0"
+        "seq=6632 fields=1,4,6,12 room=20.98C floor=23.85C heating=1 6.4=0 6.6=0 6.7=0 "
+        "12.2=3600"
     )
     assert describe(Message.parse(UPLOAD)) == (
         "seq=13 fields=1,4,7,9 mode=1 (schedule) vacation=0 zone=3600 9.8=1 9.9=0"
@@ -1165,6 +1194,35 @@ def test_describe_never_shows_a_login_or_a_name() -> None:
 
     info = encode_field(7, encode_field(2, b"Bad") + encode_field(17, 350))
     assert describe(Message.parse(info)) == "seq=None fields=7 load=350"
+
+
+def test_describe_shows_the_numbers_of_the_device_info_and_the_clock() -> None:
+    """Candidates for where a thermostat tells summer time show, as numbers.
+
+    Nothing else does, neither text nor the MAC address: the history ends up
+    in diagnostics.
+    """
+    info = encode_field(
+        7,
+        encode_field(1, 847837681)
+        + encode_field(2, b"Bad")
+        + encode_field(3, 3600)
+        + encode_field(6, 1)
+        + encode_field(9, 2100)
+        + encode_field(11, b"text")
+        + encode_field(16, b"\x00\x11\x22\x33\x44\x55")
+        + encode_field(17, 350)
+        + encode_field(20, 42),
+    )
+    assert describe(Message.parse(info)) == (
+        "seq=None fields=7 zone=3600 load=350 7.6=1"
+    )
+    # The clock of a heartbeat of an OWD5 whose relay could not reach OJ's
+    # gateway, as patricknitsch logged it on 14 November.
+    clock = encode_field(
+        12, encode_field(1, 847967446) + encode_field(2, 3600) + encode_field(3, 0)
+    )
+    assert describe(Message.parse(clock)) == "seq=None fields=12 12.2=3600 12.3=0"
 
 
 def test_describe_unknown_modes_and_fields() -> None:

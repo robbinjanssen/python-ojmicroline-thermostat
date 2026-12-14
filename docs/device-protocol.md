@@ -265,6 +265,67 @@ attempt. Seen: with a wait of 10 seconds on every new
 connection, a thermostat was never answered while OJ's gateway was
 unreachable, because it gives up on its login sooner than that.
 
+### When OJ's gateway falls silent
+
+Seen on 22 November 2026 by a tester, for two OWD5 thermostats with firmware
+1013W220 in relay mode
+([issue 485 of the integration](https://github.com/robbinjanssen/home-assistant-ojmicroline-thermostat/issues/485)):
+a firewall rule that dropped the traffic to OJ's gateway left the open
+connection silent, without a reset, and the gateway still reported OJ's
+gateway as connected. The thermostats went from a report every minute to one
+every 30 seconds, closed their connection after about 90 seconds and were
+offline until they connected again, between 6 and 45 seconds later. Their
+next login was then answered locally.
+
+OJ's gateway answers every message of a thermostat that wants an answer. Seen
+for the WD5 series, where every message with 4 = 1 was answered. For the WG4
+series its acknowledgements were seen (see [Sequence numbers](#sequence-numbers)),
+and a thermostat repeats a heartbeat that is not acknowledged; that every
+kind of message is answered is assumed. So the gateway notes each such
+message that it passes on, in the order it goes up, and matches an answer of
+OJ's gateway with the oldest message that has its number. The numbers are the
+thermostat's, which can equal those of OJ's gateway and this one, so they
+are never matched by number alone. What went up before the message that was
+answered counts as answered as well: OJ's gateway answers in order, and an
+answer tells that it is there.
+
+A message that stays unanswered for 6 seconds (WG4) or 20 seconds (WD5) tells
+that OJ's gateway fell silent. The gateway then hangs up on OJ's gateway,
+answers the messages it left unanswered as it would answer them locally, and
+answers the thermostat locally from then on, on the same connection: the
+thermostat stays connected. An answer of OJ's gateway that would still come
+is not passed on, as the thermostat had its answer. This is logged as a
+warning. As after a login that OJ's gateway did not answer, a new connection
+of the thermostat is answered locally at once for five minutes, and the
+gateway tries OJ's gateway every five minutes and disconnects the thermostat
+once its login is answered, so it is relayed again. A WG4 thermostat without
+a profile cannot be answered locally and stays relayed, as before; a warning
+tells that too.
+
+The limits stay below what the thermostat waits: a WG4 thermostat sends a
+heartbeat that is not acknowledged again after 5 seconds, and closes the
+connection 5 seconds after the fourth (see [Transport](#transport)). After 6
+seconds the gateway answers the heartbeat and the one that was sent again. An
+OWD5 thermostat sends its next report 30 seconds after one that was not
+answered, so after 20 seconds the gateway answers it before that. OJ's
+gateway usually answers within a fraction of a second; it once took 3.6
+seconds to answer the login of a WG4 thermostat, which leaves the 6 seconds
+of the WG4 series little room. A WG4 thermostat that is taken over while OJ's
+gateway is there only loses the vendor's app until the next retry.
+
+Not seen on a real thermostat, only with the fakes of the tests:
+
+- the switch itself, for both series;
+- whether a WG4 thermostat accepts the acknowledgement of a heartbeat that it
+  already sent again with the next number, which it gets when the gateway
+  answers both;
+- that OJ's gateway answers the messages of a thermostat in the order they
+  came, and answers every kind of message that wants an answer: one it
+  never answers would make the gateway take the thermostat over while OJ's
+  gateway is there, unless a later message is answered first;
+- what OJ's cloud counts of the messages it left unanswered: they went up
+  while the thermostat was relayed, so `on_usage` does not count them either.
+
 ### What the cloud makes of a command of the gateway
 
 Reported on 18 November, for a WG4 thermostat with firmware 1012M201 in relay
@@ -300,6 +361,8 @@ These need a real thermostat to answer.
   does, local mode repeats old settings at every reconnect.
 - Do firmware updates use this connection?
 - Which gateway host do thermostats of other brands and regions connect to?
+- Does a thermostat notice that the gateway took it over from a silent OJ
+  gateway? See [When OJ's gateway falls silent](#when-ojs-gateway-falls-silent).
 - How does OJ's cloud count the energy usage of a WG4 thermostat? For the WD5
   series it is the minutes of heating times the load, see
   [WD5 series](#wd5-series). The library counts the reports of a WG4
@@ -435,6 +498,33 @@ Comfort for 240 minutes, set by the gateway at 22:58:01, ended at 02:58:01.
 Comfort for an hour, set in the app at 23:03, came from OJ's gateway with
 the end 00:03:00. The thermostat reported both ends as it was sent them.
 
+The cloud API has summer time in fields of its own, next to `TimeZone`:
+`DaylightSaving`, the setting, and `DaylightSavingActive`. Whether the time
+zone (7.3) includes summer time while it is on is not known, so
+`WD5LocalAPI` lets the clock of the thermostat decide. The login holds that
+clock (5.5), without its day; the gateway reports how far it is from UTC as
+`ClockOffset` (`clock_offset()`). The end of a comfort hold or a boost uses
+the time zone, or the time zone plus an hour, whichever the clock is within
+two minutes of (`thermostat_time_zone()`). A clock that is neither, such as
+one that was not set yet after a power cut, does not count; then the time
+zone is taken to be the standard time, with an hour added while the cloud API
+gives `DaylightSavingActive` true.
+
+Seen: the login clock of an OWD5 was 06:14:51 in a capture of the ioBroker
+adapter, an hour ahead of UTC in winter. Seen: two OWD5 thermostats of a
+tester in Sydney reported 36000 (UTC+10) on 22 November, in the Australian
+summer, with `DaylightSavingActive` false, and on 14 December the display of
+one of them showed 11:12 at 12:12 local time: it keeps standard time all
+year. The paper manual of a German MWD5 says summer time only works in
+Europe and North America. Not seen: a thermostat with summer time on, so the
+clock has not yet decided between the two on a real thermostat.
+
+A heartbeat can hold a clock as well, 12 = {1 time, 2 time zone, 3 not
+known}: 12.2 was 3600 in November, and an OWD5 logged by the ioBroker adapter
+had 12.3 = 0. `describe()` shows 12.2 and 12.3, and the device info fields
+7.6, 7.7, 7.10, 7.11, 7.13 and 7.14 when they hold a number, to find where a
+thermostat itself tells that summer time is on.
+
 Seen: the cloud does not take over a mode that the thermostat reports after a
 command of the gateway. The gateway set a thermostat from comfort back to the
 schedule, and the thermostat said so to OJ's gateway, which acknowledged it.
@@ -537,13 +627,13 @@ tried.
   in which 6.4 and 6.5 were both 1. Seen: 6.4 was 0 in every heartbeat of
   three OWD5 thermostats, also while the floor of one was heating, and 6.6
   and 6.7 were 0.
-- Whether the time zone a thermostat reports (7.3) includes summer time.
-  Seen: 3600 in November, in Central European time. The end of a comfort
-  hold or a boost is written in the local time of the thermostat, so an hour
-  of difference would show there in summer. The ioBroker adapter computes
-  the end the same way, was used through a summer, and names 3600 and 7200
-  as time zones, which suggests that the time zone does include it. A time zone west of UTC has not
-  been seen either; it is read as a negative number.
+- Summer time on a real thermostat. Not seen yet: `DaylightSavingActive`
+  true, what the time zone of such a thermostat is, and whether its login
+  clock shows summer time. A thermostat in Sydney does not put its clock
+  forward. Not known: whether the cloud API still changes `DaylightSavingActive` for a
+  thermostat in local mode, which it does not hear from, and which field of
+  the thermostat tells it. A time zone west of UTC has not been seen either;
+  it is read as a negative number.
 - Which fields of a state OJ's gateway always sends. Its logged commands
   differ: one for the manual mode had no vacation and no boost.
 - Which hostnames the thermostats of other brands connect to.

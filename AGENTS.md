@@ -143,6 +143,20 @@ work on a branch.
     locally; the other thermostats are still tried. The retry sends the
     login too: a thermostat is only made to connect again for a gateway
     that answers it.
+  - After the login nothing else tells that OJ's gateway fell silent: its
+    connection can stay open. Every message of a relayed thermostat that
+    OJ's gateway answers (`_wants_answer()`) is noted in `_Link.awaiting`
+    before it goes up, and an answer of OJ's gateway is matched with the
+    oldest one with its number, never by number alone. One that stays
+    unanswered for `_answer_timeout()` of the series makes `_fall_back()`
+    hang up on OJ's gateway, answer what it left unanswered with
+    `_reply()`, and serve the connection locally from then on: the
+    thermostat must not notice. `_pass_down()` is cancelled before anything
+    else, so a late answer of OJ's gateway never reaches the thermostat as
+    a second one. A thermostat that cannot be answered locally (a WG4
+    without a profile) stays relayed. The limit stays well below what a
+    thermostat waits before it gives up on the connection; the way back is
+    the retry of a login without an answer.
   - The WD5 cloud keeps the mode of a group and ignores the mode a
     thermostat reports, so `WD5LocalAPI` (`cloud_first`) sets a relayed
     thermostat through the cloud; `sets_on_gateway()` holds that rule. Only
@@ -193,6 +207,16 @@ work on a branch.
     (`LocalAPI._count()`), so the two never count the same report. The load
     a thermostat knows was a few percent above what a power meter saw;
     `set_load()` counts with a load of the caller's own.
+  - The end of a WD5 comfort hold or boost is in the clock of the
+    thermostat. Whether its time zone (`TimeZone`, 7.3) includes summer time
+    is not known, so the clock in its login (5.5, reported as `ClockOffset`)
+    decides between the time zone and the time zone plus an hour
+    (`thermostat_time_zone()`). Without a clock that matches one of them, the
+    time zone is taken to be the standard time and an hour is added while
+    `DaylightSavingActive` is true. No thermostat with summer time on has
+    been seen, so do not present either as verified. `describe()` shows only the numbers of the fields that could tell it
+    (`_INFO_CANDIDATES`, `_CLOCK_CANDIDATES`), never other fields of the
+    device info: they may hold something about the owner.
 
 ## Tests
 
@@ -205,8 +229,9 @@ work on a branch.
   (`tests/gateway_fakes.py`) against a real `WG4Gateway` or `WD5Gateway`,
   over TLS on the loopback interface. `trustme` creates the certificates, as
   the hooks reject a committed private key. Timeouts are module constants in
-  `gateway/server.py`, `gateway/wg4_gateway.py` and `gateway/wd5_gateway.py`
-  (`READBACK_TIMEOUT`) and `local.py`; shorten them with `monkeypatch`
+  `gateway/server.py`, `gateway/wg4_gateway.py` (`READBACK_TIMEOUT`,
+  `UPSTREAM_ANSWER_TIMEOUT`), `gateway/wd5_gateway.py` (`READBACK_TIMEOUT`,
+  `UPSTREAM_ANSWER_TIMEOUT`) and `local.py`; shorten them with `monkeypatch`
   instead of sleeping.
 - `config.py` (gitignored) holds real credentials for `test_output.py`, a
   manual script. Never commit it, and never print credentials or tokens.

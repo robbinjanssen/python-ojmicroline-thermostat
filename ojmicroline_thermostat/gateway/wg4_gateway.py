@@ -65,6 +65,12 @@ ProfileListener = Callable[[str, DeviceProfile], None]
 # How long a thermostat gets to upload its schedule again after it was made
 # to connect anew. Reported: about a minute, and never more than 90 seconds.
 READBACK_TIMEOUT = 90.0
+# How long OJ's gateway gets to answer a message of a relayed thermostat
+# before the thermostat is answered locally. Seen: a thermostat sends a
+# heartbeat that is not acknowledged again after 5 seconds, and closes the
+# connection 5 seconds after the fourth. OJ's gateway usually answers within
+# a fraction of a second, but once took 3.6 seconds to answer a login.
+UPSTREAM_ANSWER_TIMEOUT = 6.0
 
 
 @dataclass(eq=False)
@@ -354,6 +360,13 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
     def _expects_answer(self, message: Message) -> bool:
         # A thermostat answers everything but an answer.
         return not self._is_answer(message)
+
+    def _wants_answer(self, message: Message) -> bool:
+        # Everything with a number but an answer, as in _reply().
+        return not self._is_answer(message) and bool(message.varint(FIELD_SEQUENCE))
+
+    def _answer_timeout(self) -> float:
+        return UPSTREAM_ANSWER_TIMEOUT
 
     def _can_answer(self, serial: str) -> bool:
         return serial in self.profiles

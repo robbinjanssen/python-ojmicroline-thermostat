@@ -304,7 +304,9 @@ second it acknowledged all of them in time, and why they differed is not
 known. The WD5 gateway has run against OWD5 thermostats of four testers,
 with firmware 1013W213 and 1013W220, with the relay and in local mode: the
 connection, the relay, commands of the gateway and falling back to local
-while OJ's gateway was unreachable worked. A thermostat's Wi-Fi can be asleep
+while OJ's gateway was unreachable worked. Taking over a relayed thermostat
+when OJ's gateway stops answering has only run against fakes in the tests,
+for both series. A thermostat's Wi-Fi can be asleep
 for up to about half a minute, so a command may take that long. Schlüter
 thermostats in North America and the other models of both series have not
 been tried.
@@ -313,7 +315,7 @@ The gateway has two modes:
 
 | Mode | What the gateway does | The vendor's app |
 | :--- | :-------------------- | :--------------- |
-| `GatewayMode.RELAY` | Passes the connection on to OJ's gateway, and records the answers OJ's gateway gives the thermostat as its profile. When OJ's gateway cannot be reached, or does not answer the login of the thermostat within 3 seconds, a thermostat that has a profile is answered locally. It connects again, to be relayed, once OJ's gateway answers its login. | Keeps working |
+| `GatewayMode.RELAY` | Passes the connection on to OJ's gateway, and records the answers OJ's gateway gives the thermostat as its profile. When OJ's gateway cannot be reached, or does not answer the login of the thermostat within 3 seconds, a thermostat that has a profile is answered locally. When OJ's gateway stops answering a relayed thermostat (6 seconds for a WG4, 20 for a WD5), the gateway answers that thermostat itself from then on, without it having to connect again; a WG4 thermostat without a profile stays relayed. It connects again, to be relayed, once OJ's gateway answers its login. | Keeps working |
 | `GatewayMode.LOCAL` | Answers the thermostat with its recorded profile. OJ's gateway is never contacted. | Shows the thermostat offline |
 
 A WG4 thermostat needs a profile before it can be answered locally, so start

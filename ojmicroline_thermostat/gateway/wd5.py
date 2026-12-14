@@ -25,7 +25,8 @@ From the thermostat:
                      clock, 2 the temperature, 3 whether it is active, 4
                      whether it is on the next day}. 8.3 was 0.
     field 9          state, with only the fields that matter in its mode
-    field 12         clock: 12.1 the time, 12.2 the time zone in seconds
+    field 12         clock: 12.1 the time, 12.2 the time zone in seconds;
+                     12.3 is not known
     fields 1 and 3   acknowledgement of a command
 
 To the thermostat:
@@ -246,6 +247,14 @@ _STATE_SHOWN = frozenset(
         _STATE_FROST_PROTECTION,
     }
 )
+# The fields of the device info and of the clock that describe() shows when
+# they hold a number, to find where a thermostat tells that summer time is on:
+# the device info fields that are not known, and the time zone of the clock
+# with the field after it (12.3 was 0 in a heartbeat of an OWD5 in November).
+# Only these: another field may hold something about the owner, and the
+# history ends up in diagnostics.
+_INFO_CANDIDATES = frozenset({6, 7, 10, 11, 13, 14})
+_CLOCK_CANDIDATES = frozenset({2, 3})
 
 
 @dataclass(frozen=True)
@@ -530,6 +539,31 @@ def encode_date_time(local: datetime | None) -> bytes:
 
     """
     return _with_end(b"", local)
+
+
+def clock_offset(clock: time, moment: datetime | None = None) -> int:
+    """Return how far the clock of a thermostat is ahead of UTC.
+
+    The login holds the clock without its day, so the offset is taken to be
+    less than half a day either way.
+
+    Args:
+    ----
+        clock: The clock of the thermostat, as its login tells it.
+        moment: The timezone-aware moment of the login; now when omitted.
+
+    Returns:
+    -------
+        The offset in seconds, from -43200 up to but not including 43200.
+
+    """
+    if moment is None:
+        moment = datetime.now(tz=UTC)
+    moment = moment.astimezone(UTC)
+    local = clock.hour * 3600 + clock.minute * 60 + clock.second
+    utc = moment.hour * 3600 + moment.minute * 60 + moment.second
+    half_day = _SECONDS_PER_DAY // 2
+    return (local - utc + half_day) % _SECONDS_PER_DAY - half_day
 
 
 def local_in(minutes: int, time_zone: int, moment: datetime | None = None) -> datetime:
@@ -1030,6 +1064,8 @@ def describe(message: Message) -> str:
         unknown = [
             *_uninterpreted(message, FIELD_TELEMETRY, _TELEMETRY_SHOWN),
             *_uninterpreted(message, FIELD_STATE, _STATE_SHOWN),
+            *_numbers_of(message, FIELD_DEVICE_INFO, _INFO_CANDIDATES),
+            *_numbers_of(message, FIELD_SERVER_TIME, _CLOCK_CANDIDATES),
         ]
     except ValueError:
         return " ".join([*parts, "undecodable"])
@@ -1235,6 +1271,16 @@ def _shown(name: str, value: Any) -> str:
     if isinstance(value, bool):
         return str(int(value))
     return str(value)
+
+
+def _numbers_of(message: Message, number: int, candidates: frozenset[int]) -> list[str]:
+    """Show some fields of a nested message, only those that hold a number."""
+    nested = _nested(message, number)
+    return [
+        f"{number}.{field}={value}"
+        for field in sorted(candidates)
+        if (value := nested.varint(field)) is not None
+    ]
 
 
 def _uninterpreted(

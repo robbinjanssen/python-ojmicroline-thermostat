@@ -23,6 +23,7 @@ from ojmicroline_thermostat.gateway import (
     server_ssl_context,
 )
 from ojmicroline_thermostat.gateway import server as gateway_server
+from ojmicroline_thermostat.gateway import wg4_gateway as gateway_wg4
 from ojmicroline_thermostat.gateway.protobuf import Message, encode_field, encode_frame
 from ojmicroline_thermostat.gateway.wg4 import (
     changed_schedule,
@@ -48,7 +49,7 @@ from .gateway_fakes import (
     schedule_wire,
     until,
 )
-from .test_gateway_wg4 import TELEMETRY
+from .test_gateway_wg4 import IDLE, TELEMETRY
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -69,6 +70,11 @@ FROM_THE_PROFILE = [
     encode_frame(acknowledgement(31)),
     PROFILE.configuration,
 ]
+
+
+def _heartbeat(sequence: int) -> bytes:
+    """Build a heartbeat of the thermostat, with a number of its own."""
+    return encode_field(1, sequence) + encode_field(5, 1) + encode_field(15, IDLE)
 
 
 @pytest.fixture(name="recorded")
@@ -1045,3 +1051,209 @@ async def test_schedule_starts_from_what_ojs_gateway_has_under_way(
     await task
     assert cloud.connections == 2
     assert any(message.data(8) == schedule for message in cloud.received)
+
+
+# --- OJ's gateway falls silent after the login ----------------------------------
+
+
+async def test_silent_ojs_gateway_hands_the_thermostat_over(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-arguments
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    events: Events,
+    statuses: list[UpstreamStatus],
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """What OJ's gateway leaves unanswered is answered here, on the same connection.
+
+    The thermostat does not notice: it gets an answer to every message, and
+    is answered locally from then on.
+    """
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.2)
+    thermostat = await _relayed(connect)
+    assert gateway.profiles == {SERIAL: CLOUD_PROFILE}
+
+    # The connection stays open, but OJ's gateway no longer answers. The
+    # thermostat sends its heartbeat again with the next number, as it does
+    # after 5 seconds.
+    cloud.silent = True
+    await thermostat.send(_heartbeat(500))
+    await thermostat.send(_heartbeat(501))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(500))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(501))
+    assert gateway.connected == {SERIAL}
+    assert not gateway.is_relayed(SERIAL)
+    assert statuses == [UpstreamStatus.CONNECTED, UpstreamStatus.UNREACHABLE]
+    assert (
+        f"OJ's gateway did not answer thermostat {SERIAL} for 0.2 seconds; it is "
+        "answered locally from now on (messages left unanswered: 2)"
+    ) in caplog.text
+    # The connection to OJ's gateway is closed.
+    await until(lambda: cloud.hung_up == 1)
+    passed_on = len(cloud.received)
+
+    # From now on the gateway answers the thermostat as with its profile.
+    await thermostat.send(_heartbeat(502))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(502))
+    await thermostat.send(SCHEDULE_UPLOAD)
+    assert [await thermostat.receive_frame() for _ in range(2)] == [
+        encode_frame(acknowledgement(30)),
+        CLOUD_PROFILE.support,
+    ]
+    assert len(cloud.received) == passed_on
+
+    # Commands work as before.
+    task = asyncio.create_task(gateway.set_mode(SERIAL, 3, 2250))
+    assert (await thermostat.receive()).varint(1) == 101
+    await thermostat.send(acknowledgement(101))
+    await task
+    assert events[-1][1]["ManualTemperature"] == 2250
+
+    # A new connection of the thermostat does not wait for OJ's gateway.
+    again: FakeThermostat = await connect()
+    assert (await again.login()).varint(3) == 1
+    assert cloud.connections == 1
+
+
+async def test_ojs_gateway_that_answers_keeps_the_thermostat(
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A thermostat stays relayed while OJ's gateway answers, also with pauses.
+
+    OJ's gateway answers in order, so an answer to a later message tells
+    that it is there, also when it left an earlier one unanswered.
+    """
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.2)
+    thermostat = await _relayed(connect)
+
+    # Quiet for longer than OJ's gateway gets to answer.
+    await asyncio.sleep(0.3)
+    # OJ's gateway skips a heartbeat, and answers the next one.
+    cloud.silent = True
+    await thermostat.send(_heartbeat(500))
+    await until(lambda: cloud.received[-1] == Message.parse(_heartbeat(500)))
+    cloud.silent = False
+    await thermostat.send(_heartbeat(501))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(501))
+    await asyncio.sleep(0.3)
+    assert gateway.is_relayed(SERIAL)
+    assert "did not answer thermostat" not in "\n".join(gateway.history)
+
+    # Only what OJ's gateway leaves unanswered from now on is answered here.
+    cloud.silent = True
+    await thermostat.send(_heartbeat(502))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(502))
+    assert not gateway.is_relayed(SERIAL)
+    assert "(messages left unanswered: 1)" in "\n".join(gateway.history)
+
+
+async def test_silent_ojs_gateway_keeps_a_thermostat_without_a_profile(
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without a profile the thermostat stays relayed, as it was."""
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.1)
+    thermostat: FakeThermostat = await connect()
+    await thermostat.login()
+    cloud.silent = True
+    await thermostat.send(SCHEDULE_UPLOAD)
+
+    await until(lambda: "without a profile it stays relayed" in caplog.text)
+    assert gateway.is_relayed(SERIAL)
+    assert not gateway.profiles
+    # Nothing was answered here: the next answer the thermostat gets is the
+    # one OJ's gateway gives to its next message.
+    cloud.silent = False
+    await thermostat.send(_heartbeat(500))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(500))
+    assert cloud.connections == 1
+
+
+async def test_late_answers_of_ojs_gateway_are_dropped(
+    cloud: FakeCloud,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer of OJ's gateway after the switch never reaches the thermostat.
+
+    The thermostat had its answer from the gateway, so it would be a second.
+    The gateway hung up on OJ's gateway, which therefore cannot send it.
+    """
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.1)
+    thermostat = await _relayed(connect)
+    cloud.silent = True
+    await thermostat.send(_heartbeat(500))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(500))
+
+    await cloud.answer_late()
+    # The next frame the thermostat gets is the answer to its next message.
+    await thermostat.send(_heartbeat(501))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(501))
+    await until(lambda: cloud.hung_up == 1)
+
+
+@pytest.mark.parametrize("delay", [0.05, 0.1, 0.15])
+async def test_answer_around_the_limit_reaches_the_thermostat_once(
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    delay: float,
+) -> None:
+    """Whether OJ's gateway or the gateway answers first, it is one answer."""
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.1)
+    thermostat = await _relayed(connect)
+    cloud.silent = True
+    await thermostat.send(_heartbeat(500))
+    await until(lambda: len(cloud.held) == 1)
+    await asyncio.sleep(delay)
+    cloud.silent = False
+    await cloud.answer_late()
+
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(500))
+    if delay > 0.1:
+        assert not gateway.is_relayed(SERIAL)
+    # Relayed or answered locally, the next frame answers the next message.
+    await thermostat.send(_heartbeat(501))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(501))
+    assert gateway.connected == {SERIAL}
+
+
+async def test_handed_over_thermostat_is_relayed_again_when_ojs_gateway_answers(  # pylint: disable=too-many-arguments
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    statuses: list[UpstreamStatus],
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OJ's gateway is tried again, and the thermostat connects to be relayed."""
+    monkeypatch.setattr(gateway_wg4, "UPSTREAM_ANSWER_TIMEOUT", 0.1)
+    thermostat = await _relayed(connect)
+    monkeypatch.setattr(gateway_server, "UPSTREAM_TIMEOUT", 0.05)
+    monkeypatch.setattr(gateway_server, "UPSTREAM_RETRY_INTERVAL", 0.05)
+    cloud.silent = True
+    await thermostat.send(_heartbeat(500))
+    assert await thermostat.receive_frame() == encode_frame(acknowledgement(500))
+    assert not gateway.is_relayed(SERIAL)
+
+    # Still silent: the thermostat is left alone.
+    await until(lambda: cloud.connections >= 3)
+    assert gateway.connected == {SERIAL}
+
+    cloud.silent = False
+    assert await thermostat.was_closed()
+    assert statuses == [
+        UpstreamStatus.CONNECTED,
+        UpstreamStatus.UNREACHABLE,
+        UpstreamStatus.CONNECTED,
+    ]
+    again: FakeThermostat = await connect()
+    await again.login()
+    assert gateway.is_relayed(SERIAL)

@@ -48,6 +48,7 @@ from .wd5 import (
     changed_schedule,
     changed_state,
     check_schedule,
+    clock_offset,
     command,
     completed_state,
     decode_login,
@@ -75,6 +76,12 @@ if TYPE_CHECKING:
 # 46 seconds after the gateway closed their connections, and the full upload
 # follows the login right away.
 READBACK_TIMEOUT = 90.0
+# How long OJ's gateway gets to answer a message of a relayed thermostat
+# before the thermostat is answered locally. Seen: an OWD5 thermostat whose
+# messages went unanswered sent one every 30 seconds instead of every minute,
+# and closed the connection after about 90 seconds. OJ's gateway answers
+# within a fraction of a second.
+UPSTREAM_ANSWER_TIMEOUT = 20.0
 
 
 @dataclass(eq=False)
@@ -355,6 +362,18 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
         login = decode_login(message)
         return None if login is None else login.serial
 
+    def _logged_in(self, link: _WD5Link, login: Message) -> None:
+        # The clock of the thermostat is the time it reads the end of a
+        # comfort hold or a boost in, whether or not it keeps summer time.
+        decoded = decode_login(login)
+        if decoded is None or decoded.clock is None:
+            return
+        offset = clock_offset(decoded.clock)
+        self._event(
+            "Thermostat %s keeps its clock %+d seconds from UTC", link.serial, offset
+        )
+        self._report_fields(link, {"ClockOffset": offset})
+
     def _describe(self, message: Message) -> str:
         return describe(message)
 
@@ -363,6 +382,12 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
 
     def _expects_answer(self, message: Message) -> bool:
         return wants_answer(message)
+
+    def _wants_answer(self, message: Message) -> bool:
+        return wants_answer(message)
+
+    def _answer_timeout(self) -> float:
+        return UPSTREAM_ANSWER_TIMEOUT
 
     def _can_answer(self, serial: str) -> bool:  # noqa: ARG002 - every thermostat
         return True
@@ -420,12 +445,16 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
 
     def _report(self, link: _WD5Link, message: Message) -> None:
         """Keep what a message says about the thermostat, and pass it on."""
-        fields = (
+        self._report_fields(
+            link,
             decode_telemetry(message)
             | decode_state(message)
             # A schedule that is not understood is left out, not refused.
-            | decode_schedule_fields(message)
+            | decode_schedule_fields(message),
         )
+
+    def _report_fields(self, link: _WD5Link, fields: dict[str, Any]) -> None:
+        """Keep some fields of the thermostat, and pass them on."""
         if fields:
             link.values.update(fields)
             self._notify(self.on_state, link.serial, fields)
