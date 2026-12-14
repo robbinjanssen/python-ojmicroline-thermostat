@@ -26,6 +26,7 @@ from ojmicroline_thermostat.gateway import (
     WD5_SL003,
     GatewayEndpoint,
     GatewayMode,
+    UpstreamStatus,
     WD5Gateway,
     server_ssl_context,
 )
@@ -599,5 +600,58 @@ async def test_malformed_state_of_ojs_gateway_is_not_a_base(
         assert _reported(state)["ManualModeSetpoint"] == 2150
         await thermostat.send(acknowledgement(sent.varint(1) or 0))
         await task
+    finally:
+        await thermostat.close()
+
+
+async def test_silent_ojs_gateway_hands_the_thermostat_over(
+    relay: WD5Gateway,
+    cloud: FakeCloud,
+    events: Events,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """What OJ's gateway leaves unanswered is answered here, on the same connection.
+
+    A WD5 thermostat needs no profile for that.
+    """
+    monkeypatch.setattr(gateway_wd5, "UPSTREAM_ANSWER_TIMEOUT", 0.2)
+    statuses: list[UpstreamStatus] = []
+    relay.on_upstream = statuses.append
+    thermostat = await FakeThermostat.connect(relay.port)
+    try:
+        await thermostat.send(login())
+        await thermostat.receive()
+        for message in (INFO, STATE):
+            await thermostat.send(message)
+            await thermostat.receive()
+        assert relay.is_relayed(SERIAL)
+
+        # The connection stays open, but OJ's gateway no longer answers.
+        cloud.silent = True
+        await thermostat.send(HEARTBEAT)
+        answer = await thermostat.receive()
+        assert (answer.varint(1), answer.varint(3)) == (4, 1)
+        # With the server time, as OJ's gateway answers.
+        assert 12 in answer
+        assert relay.connected == {SERIAL}
+        assert not relay.is_relayed(SERIAL)
+        assert statuses == [UpstreamStatus.CONNECTED, UpstreamStatus.UNREACHABLE]
+        assert (
+            f"OJ's gateway did not answer thermostat {SERIAL} for 0.2 seconds"
+        ) in caplog.text
+        await until(lambda: cloud.hung_up == 1)
+        passed_on = len(cloud.received)
+
+        # From now on the gateway answers the thermostat, and its commands
+        # go straight to it.
+        await thermostat.send(STATE)
+        assert (await thermostat.receive()).varint(1) == 3
+        task = asyncio.create_task(relay.set_mode(SERIAL, REGULATION_MANUAL, 2200))
+        sent = await thermostat.receive()
+        await thermostat.send(acknowledgement(sent.varint(1) or 0))
+        await task
+        assert events[-1][1]["ManualModeSetpoint"] == 2200
+        assert len(cloud.received) == passed_on
     finally:
         await thermostat.close()

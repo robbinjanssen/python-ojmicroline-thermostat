@@ -142,6 +142,20 @@ work on a branch.
     locally; the other thermostats are still tried. The retry sends the
     login too: a thermostat is only made to connect again for a gateway
     that answers it.
+  - After the login nothing else tells that OJ's gateway fell silent: its
+    connection can stay open. Every message of a relayed thermostat that
+    OJ's gateway answers (`_wants_answer()`) is noted in `_Link.awaiting`
+    before it goes up, and an answer of OJ's gateway is matched with the
+    oldest one with its number, never by number alone. One that stays
+    unanswered for `_answer_timeout()` of the series makes `_fall_back()`
+    hang up on OJ's gateway, answer what it left unanswered with
+    `_reply()`, and serve the connection locally from then on: the
+    thermostat must not notice. `_pass_down()` is cancelled before anything
+    else, so a late answer of OJ's gateway never reaches the thermostat as
+    a second one. A thermostat that cannot be answered locally (a WG4
+    without a profile) stays relayed. The limit stays well below what a
+    thermostat waits before it gives up on the connection; the way back is
+    the retry of a login without an answer.
   - The WD5 cloud keeps the mode of a group and ignores the mode a
     thermostat reports, so `WD5LocalAPI` (`cloud_first`) sets a relayed
     thermostat through the cloud; `sets_on_gateway()` holds that rule. Only
@@ -202,8 +216,9 @@ work on a branch.
   (`tests/gateway_fakes.py`) against a real `WG4Gateway`, over TLS on the
   loopback interface. `trustme` creates the certificates, as the hooks reject
   a committed private key. Timeouts are module constants in `gateway/server.py`,
-  `gateway/wg4_gateway.py` (`READBACK_TIMEOUT`) and `local.py`; shorten them
-  with `monkeypatch` instead of sleeping.
+  `gateway/wg4_gateway.py` (`READBACK_TIMEOUT`, `UPSTREAM_ANSWER_TIMEOUT`),
+  `gateway/wd5_gateway.py` (`UPSTREAM_ANSWER_TIMEOUT`) and `local.py`; shorten
+  them with `monkeypatch` instead of sleeping.
 - `config.py` (gitignored) holds real credentials for `test_output.py`, a
   manual script. Never commit it, and never print credentials or tokens.
   `test_output.py`'s import order depends on whether `config.py` exists, which
