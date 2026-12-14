@@ -25,6 +25,7 @@ from ojmicroline_thermostat import (
     OJMicrolineConnectionError,
     OJMicrolineError,
     OJMicrolineHTTPError,
+    OJMicrolineScheduleError,
     Thermostat,
     WD5Gateway,
     WD5LocalAPI,
@@ -39,8 +40,10 @@ from ojmicroline_thermostat.const import (
     REGULATION_SCHEDULE,
     REGULATION_VACATION,
 )
+from ojmicroline_thermostat.gateway.protobuf import Message, encode_field
 
 from . import load_fixtures
+from .test_gateway_wd5_schedule import CAPTURED_DAYS, CAPTURED_SCHEDULE
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -644,3 +647,171 @@ async def test_usage_is_not_counted_without_a_listener(
     """Reports are taken in as before when nobody adds the usage up."""
     _report(gateway, SERIAL, LoadWatts=4010, Heating=True)
     assert (await _thermostat(api)).heating is True
+
+
+def _schedule(temperature: int = 2050) -> dict[str, Any]:
+    """Return the schedule of the fixture with a temperature of its own."""
+    schedule = _snapshot()[SERIAL]["Schedule"]
+    for day in schedule["Days"]:
+        day["Events"][0]["Temperature"] = temperature
+    return {"Days": schedule["Days"]}
+
+
+@pytest.fixture(name="send_schedule")
+def send_schedule_fixture(
+    gateway: WD5Gateway, monkeypatch: pytest.MonkeyPatch
+) -> AsyncMock:
+    """Stand in for the gateway when it sends a schedule."""
+    send = AsyncMock()
+    monkeypatch.setattr(gateway, "set_schedule", send)
+    return send
+
+
+async def test_schedule_from_the_cloud_and_the_thermostat(
+    api: WD5LocalAPI, gateway: WD5Gateway
+) -> None:
+    """The schedule comes from the cloud, until the thermostat reports its own."""
+    schedule = (await _thermostat(api)).schedule
+    assert schedule is not None
+    assert schedule["Days"][0]["Events"][0]["Temperature"] == 2350
+
+    # What the gateway reports of an upload of the thermostat.
+    _report(gateway, SERIAL, Online=True)
+    link = Mock(serial=SERIAL, values={})
+    upload = Message.parse(encode_field(8, CAPTURED_SCHEDULE))
+    gateway._report(link, upload)  # pylint: disable=protected-access
+    thermostat = await _thermostat_again(api, SERIAL)
+    assert thermostat.schedule == CAPTURED_DAYS
+    assert thermostat.get_target_temperature() in {2312, 1189, 2297, 1200}
+    # The cloud's copy stays what a change of the group starts from.
+    cloud = api.cloud_thermostat(SERIAL)
+    assert cloud is not None
+    assert cloud.schedule is not None
+    assert cloud.schedule["Days"][0]["Events"][0]["Temperature"] == 2350
+
+
+async def test_set_schedule_on_the_gateway(
+    api: WD5LocalAPI, gateway: WD5Gateway, send_schedule: AsyncMock
+) -> None:
+    """A thermostat that the cloud does not reach gets it from the gateway."""
+    _report(gateway, SERIAL, Online=True)
+    thermostat = await _thermostat(api)
+    assert api.can_set_schedule(SERIAL)
+    assert api.sets_schedule_on_gateway(SERIAL)
+    through_cloud = AsyncMock()
+
+    await api.set_schedule(thermostat, _schedule(), through_cloud=through_cloud)
+    send_schedule.assert_awaited_once_with(SERIAL, _schedule())
+    through_cloud.assert_not_awaited()
+
+    # Without a way through the cloud as well.
+    await api.set_schedule(thermostat, _schedule())
+    assert send_schedule.await_count == 2
+
+
+async def test_set_schedule_checks_the_rules(
+    api: WD5LocalAPI, gateway: WD5Gateway, send_schedule: AsyncMock
+) -> None:
+    """A schedule that does not fit is refused before it goes anywhere."""
+    _report(gateway, SERIAL, Online=True)
+    thermostat = await _thermostat(api)
+    through_cloud = AsyncMock()
+    for schedule, error in (
+        (_schedule(4050), r"Monday 06:30: 40\.5 °C: temperatures must be between"),
+        (_schedule(450), "between 5 and 40 °C"),
+        ({"Days": []}, "seven days"),
+    ):
+        with pytest.raises(OJMicrolineScheduleError, match=error):
+            await api.set_schedule(thermostat, schedule, through_cloud=through_cloud)
+    send_schedule.assert_not_awaited()
+    through_cloud.assert_not_awaited()
+
+
+async def test_set_schedule_of_a_relayed_thermostat_through_the_cloud(
+    api: WD5LocalAPI,
+    gateway: WD5Gateway,
+    send_schedule: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cloud keeps the schedule of a group, as it keeps its mode."""
+    _report(gateway, SERIAL, Online=True)
+    monkeypatch.setattr(gateway, "is_relayed", lambda _serial: True)
+    thermostat = await _thermostat(api)
+    assert api.can_set_schedule(SERIAL)
+    assert not api.sets_schedule_on_gateway(SERIAL)
+
+    through_cloud = AsyncMock()
+    await api.set_schedule(thermostat, _schedule(), through_cloud=through_cloud)
+    through_cloud.assert_awaited_once_with()
+    send_schedule.assert_not_awaited()
+
+    # This API cannot change a schedule in the cloud by itself.
+    with pytest.raises(OJMicrolineError, match="pass through_cloud"):
+        await api.set_schedule(thermostat, _schedule())
+
+    # A refusal of the cloud is not overruled.
+    through_cloud.side_effect = OJMicrolineHTTPError("refused", 400)
+    with pytest.raises(OJMicrolineHTTPError, match="refused"):
+        await api.set_schedule(thermostat, _schedule(), through_cloud=through_cloud)
+    send_schedule.assert_not_awaited()
+
+    # A cloud that cannot be reached is.
+    through_cloud.side_effect = OJMicrolineConnectionError("unreachable")
+    await api.set_schedule(thermostat, _schedule(), through_cloud=through_cloud)
+    send_schedule.assert_awaited_once_with(SERIAL, _schedule())
+
+
+async def test_set_schedule_when_the_cloud_is_slow(
+    api: WD5LocalAPI,
+    gateway: WD5Gateway,
+    send_schedule: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway does not wait long for the cloud of a relayed thermostat."""
+    monkeypatch.setattr(local_api, "CLOUD_TIMEOUT", 0.01)
+    _report(gateway, SERIAL, Online=True)
+    monkeypatch.setattr(gateway, "is_relayed", lambda _serial: True)
+    thermostat = await _thermostat(api)
+
+    await api.set_schedule(
+        thermostat, _schedule(), through_cloud=lambda: asyncio.sleep(1)
+    )
+    send_schedule.assert_awaited_once_with(SERIAL, _schedule())
+
+
+async def test_set_schedule_of_a_thermostat_elsewhere(
+    api: WD5LocalAPI, gateway: WD5Gateway, send_schedule: AsyncMock
+) -> None:
+    """A thermostat that is not on the gateway is the cloud's alone."""
+    _report(gateway, SERIAL, Online=True)
+    other = await _thermostat_again(api, OTHER)
+    assert api.can_set_schedule(OTHER)
+    assert not api.sets_schedule_on_gateway(OTHER)
+
+    through_cloud = AsyncMock()
+    await api.set_schedule(other, _schedule(), through_cloud=through_cloud)
+    through_cloud.assert_awaited_once_with()
+
+    # The gateway cannot step in for it.
+    through_cloud.side_effect = OJMicrolineConnectionError("unreachable")
+    with pytest.raises(OJMicrolineConnectionError, match="unreachable"):
+        await api.set_schedule(other, _schedule(), through_cloud=through_cloud)
+    send_schedule.assert_not_awaited()
+
+
+async def test_set_schedule_in_local_mode_needs_the_thermostat(
+    api: WD5LocalAPI, gateway: WD5Gateway, send_schedule: AsyncMock
+) -> None:
+    """In local mode only the gateway reaches a thermostat that connected before."""
+    gateway.mode = GatewayMode.LOCAL
+    _report(gateway, SERIAL, Online=True)
+    _report(gateway, SERIAL, Online=False)
+    thermostat = await _thermostat(api)
+    assert api.sets_schedule_on_gateway(SERIAL)
+    assert not api.can_set_schedule(SERIAL)
+
+    through_cloud = AsyncMock()
+    with pytest.raises(OJMicrolineError, match="connected to the gateway"):
+        await api.set_schedule(thermostat, _schedule(), through_cloud=through_cloud)
+    send_schedule.assert_not_awaited()
+    through_cloud.assert_not_awaited()
