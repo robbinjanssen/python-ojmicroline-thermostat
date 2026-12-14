@@ -32,6 +32,49 @@ LOCAL_MODES = (
 )
 # A boost lasts an hour, as it does when the cloud API starts one.
 BOOST_DURATION = 60
+# What summer time adds to the time zone of a thermostat, in seconds.
+SUMMER_TIME = 3600
+# How far the clock in the login of a thermostat may be from its time zone,
+# with or without summer time, to tell which of the two it keeps, in seconds.
+CLOCK_TOLERANCE = 120
+_SECONDS_PER_DAY = 86400
+
+
+def thermostat_time_zone(known: dict[str, Any]) -> int | None:
+    """Return the offset to UTC of the clock a WD5 thermostat keeps.
+
+    The thermostat reads the end of a comfort hold or a boost in its own
+    clock. The cloud API and the thermostat tell its time zone (TimeZone),
+    and the cloud API tells in a field of its own whether summer time is on
+    (DaylightSavingActive). Whether the time zone then includes summer time
+    is not known, so the clock of the thermostat decides: the gateway reports
+    how far it is from UTC at the login (ClockOffset). A clock that is
+    neither the time zone nor the time zone with summer time, such as one
+    that was not set yet, does not count; then the time zone is taken to be
+    the standard time.
+
+    Args:
+    ----
+        known: What is known of the thermostat: the cloud's JSON with what
+            the thermostat reported laid over it.
+
+    Returns:
+    -------
+        The offset in seconds, or None if the time zone is not known.
+
+    """
+    zone = known.get("TimeZone")
+    if not isinstance(zone, int) or isinstance(zone, bool):
+        return None
+    summer = zone + SUMMER_TIME
+    clock = known.get("ClockOffset")
+    if isinstance(clock, int) and not isinstance(clock, bool):
+        for candidate in (zone, summer):
+            # The login holds the clock without its day.
+            apart = (clock - candidate) % _SECONDS_PER_DAY
+            if min(apart, _SECONDS_PER_DAY - apart) <= CLOCK_TOLERANCE:
+                return candidate
+    return summer if known.get("DaylightSavingActive") is True else zone
 
 
 class WD5LocalAPI(LocalAPI[WD5API, WD5Gateway]):
@@ -87,10 +130,8 @@ class WD5LocalAPI(LocalAPI[WD5API, WD5Gateway]):
         )
         end = None
         if minutes is not None:
-            # The thermostat counts in its own time zone, which the cloud API
-            # tells for every thermostat, and the thermostat itself as well.
-            time_zone = known.get("TimeZone")
-            if not isinstance(time_zone, int):
+            time_zone = thermostat_time_zone(known)
+            if time_zone is None:
                 msg = "The time zone of the thermostat is not known."
                 raise OJMicrolineError(msg)
             try:
