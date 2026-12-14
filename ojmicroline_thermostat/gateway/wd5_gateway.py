@@ -7,17 +7,26 @@ the part of its state that matters in its mode, so the gateway keeps the last
 command the thermostat accepted, with what the thermostat reported since laid
 over it, as the base of the next one.
 
+A schedule command is the complete week, built on the schedule the thermostat
+uploaded last. As for the WG4 series, an acknowledgement does not tell that
+the thermostat kept it, so the gateway reads it back from the next connection.
+
 Adapted from patricknitsch/ioBroker.schlueter-thermostat (MIT), see the
 LICENSE file in this package.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-from ojmicroline_thermostat.exceptions import OJMicrolineConnectionError
+from ojmicroline_thermostat.exceptions import (
+    OJMicrolineConnectionError,
+    OJMicrolineError,
+)
 
 from .protobuf import Message, encode_field, encode_frame
 from .server import (
@@ -30,16 +39,21 @@ from .server import (
 )
 from .wd5 import (
     FIELD_DEVICE_INFO,
+    FIELD_SCHEDULE,
     FIELD_SEQUENCE,
     FIELD_STATE,
     NOT_SET,
     Vacation,
     answer,
+    changed_schedule,
     changed_state,
+    check_schedule,
     clock_offset,
     command,
     completed_state,
     decode_login,
+    decode_schedule,
+    decode_schedule_fields,
     decode_state,
     decode_telemetry,
     default_state,
@@ -47,16 +61,21 @@ from .wd5 import (
     is_answer,
     login_answer,
     merged_state,
+    schedule_command,
     upload_request,
     wants_answer,
 )
 
 if TYPE_CHECKING:
-    import asyncio
     import ssl
     from collections.abc import Mapping
     from datetime import datetime
 
+# How long a thermostat gets to upload its schedule again after it was made
+# to connect anew. Seen on two OWD5 thermostats: they connected again 33 and
+# 46 seconds after the gateway closed their connections, and the full upload
+# follows the login right away.
+READBACK_TIMEOUT = 90.0
 # How long OJ's gateway gets to answer a message of a relayed thermostat
 # before the thermostat is answered locally. Seen: an OWD5 thermostat whose
 # messages went unanswered sent one every 30 seconds instead of every minute,
@@ -76,6 +95,9 @@ class _WD5Link(_Link):
     template: bytes | None = None
     # Everything the thermostat reported so far.
     values: dict[str, Any] = field(default_factory=dict)
+    # The schedule the thermostat holds, as it was sent last: by the
+    # thermostat, OJ's gateway or this one.
+    schedule: bytes | None = None
 
 
 def _day(value: Any) -> date | None:
@@ -86,6 +108,27 @@ def _day(value: Any) -> date | None:
         return date.fromisoformat(value[:10])
     except ValueError:
         return None
+
+
+def _active(schedule: bytes) -> list[list[tuple[str, bool, int]]]:
+    """Return the active events of every day, Monday first.
+
+    That is what the thermostat acts on. What a place that is switched off
+    holds is left out: a thermostat may keep anything there.
+
+    Raises
+    ------
+        ValueError: The schedule is not understood.
+
+    """
+    return [
+        [
+            (event["Clock"], event["EventIsOnNextDay"], event["Temperature"])
+            for event in day["Events"]
+            if event["Active"]
+        ]
+        for day in decode_schedule(schedule)["Days"]
+    ]
 
 
 def _base_state(known: Mapping[str, Any]) -> bytes:
@@ -216,6 +259,100 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
 
         await self._command(serial, prepare)
 
+    async def set_schedule(self, serial: str, schedule: Mapping[str, Any]) -> None:
+        """Give a thermostat another schedule and wait until it confirms.
+
+        The command holds the complete week, as OJ's gateway sends it: every
+        place of every day gets what the schedule asks for it. It is built on
+        the schedule the thermostat holds, so every byte that is not
+        understood goes back as it came, see changed_schedule(). It holds no
+        state, so the mode and the setpoints stay as they are. Nothing is
+        sent when the schedule would not change.
+
+        The acknowledgement of the thermostat does not tell that it kept the
+        schedule, and it does not upload the schedule again by itself. So the
+        gateway closes the connection once the thermostat accepted the
+        command, and compares the active events with what the thermostat
+        uploads after it connected anew. The thermostat is offline for that
+        moment.
+
+        Args:
+        ----
+            serial: The serial number of the thermostat.
+            schedule: The schedule in the form of the cloud API, see
+                check_schedule().
+
+        Raises:
+        ------
+            ValueError: The schedule is not in that form, or does not fit the
+                rules.
+            OJMicrolineConnectionError: The thermostat is not connected, has
+                not reported its schedule yet, or disconnected before
+                answering.
+            OJMicrolineTimeoutError: The thermostat did not answer in time.
+            OJMicrolineUnconfirmedError: The thermostat accepted the command,
+                but did not upload its schedule again in time.
+            OJMicrolineError: The thermostat refused the command, its schedule
+                is not understood, or it uploaded another schedule than the
+                one it was sent.
+
+        """
+        days = check_schedule(schedule)
+        readback: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        sent: list[bytes] = []
+        # Whether the caller still waits for the acknowledgement.
+        waiting = [True]
+
+        def prepare(link: _WD5Link) -> _Command | None:
+            held = link.schedule
+            for underway in self._underway(link):
+                # A change of the vendor's app reaches the thermostat first.
+                held = underway.data(FIELD_SCHEDULE) or held
+            if held is None:
+                msg = "The thermostat has not reported its schedule yet."
+                raise OJMicrolineConnectionError(msg)
+            try:
+                changed = changed_schedule(held, days)
+            except ValueError as error:
+                msg = "The schedule of the thermostat is not understood."
+                raise OJMicrolineError(msg) from error
+            if changed == held:
+                return None
+            sent.append(changed)
+
+            def accept() -> None:
+                # The next command starts from it, or it would undo this one.
+                link.schedule = changed
+                self._report(link, Message.parse(encode_field(FIELD_SCHEDULE, changed)))
+                if waiting[0]:
+                    # Nobody waits for the confirmation otherwise, and another
+                    # command may be on this connection by now.
+                    self._reconnect_to_read_back(link, readback)
+
+            return (lambda sequence: schedule_command(sequence, changed)), accept
+
+        try:
+            if not await self._command(serial, prepare):
+                self._event("The schedule of thermostat %s does not change", serial)
+                return
+        finally:
+            waiting[0] = False
+        stored = await self._read_back(serial, readback, READBACK_TIMEOUT)
+        try:
+            kept = _active(stored)
+        except ValueError as error:
+            msg = "The schedule of the thermostat is not understood."
+            raise OJMicrolineError(msg) from error
+        if kept != _active(sent[0]):
+            self._event(
+                "Thermostat %s uploaded another schedule than it accepted",
+                serial,
+                level=logging.WARNING,
+            )
+            msg = "The thermostat did not keep the schedule it was sent."
+            raise OJMicrolineError(msg)
+        self._event("Thermostat %s kept the new schedule", serial)
+
     # --- What a WD5 thermostat says and expects -------------------------------
 
     def _new_link(self, serial: str, writer: asyncio.StreamWriter) -> _WD5Link:
@@ -276,6 +413,12 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
         if FIELD_STATE in message or FIELD_DEVICE_INFO in message:
             # From its upload on, the thermostat takes commands.
             link.ready = True
+        schedule = message.data(FIELD_SCHEDULE)
+        if schedule is not None:
+            link.schedule = schedule
+            # A schedule the thermostat uploads on a new connection is the
+            # one it kept.
+            self._uploaded_schedule(link, schedule)
 
     def _observe_upstream(
         self,
@@ -296,10 +439,19 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
             # A change made in the vendor's app, which the thermostat took
             # over as a whole.
             link.template = state
+        schedule = message.data(FIELD_SCHEDULE)
+        if schedule is not None:
+            link.schedule = schedule
 
     def _report(self, link: _WD5Link, message: Message) -> None:
         """Keep what a message says about the thermostat, and pass it on."""
-        self._report_fields(link, decode_telemetry(message) | decode_state(message))
+        self._report_fields(
+            link,
+            decode_telemetry(message)
+            | decode_state(message)
+            # A schedule that is not understood is left out, not refused.
+            | decode_schedule_fields(message),
+        )
 
     def _report_fields(self, link: _WD5Link, fields: dict[str, Any]) -> None:
         """Keep some fields of the thermostat, and pass them on."""

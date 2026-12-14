@@ -34,6 +34,7 @@ ojmicroline_thermostat/
     profile.py     DeviceProfile: the answers of OJ's gateway to repeat (WG4)
     wd5.py         the messages of the WD5 series
     wd5_gateway.py WD5Gateway: what a WD5 thermostat says and expects
+    schedule.py    the weekly schedule (field 8), which both series share
   models/          Thermostat and Schedule dataclasses, parsed per series
   exceptions.py    public exceptions
   const.py         regulation modes and other constants
@@ -186,7 +187,19 @@ work on a branch.
     connection and compares the upload of the next one
     (`READBACK_TIMEOUT`), and raises `OJMicrolineUnconfirmedError` when it
     does not come. Temperatures of the schedule are in 1/100 °C on the
-    wire, unlike setpoints.
+    wire, unlike setpoints. The layout and the read-back are shared with
+    the WD5 series (`gateway/schedule.py`, `DeviceGateway._read_back()`).
+  - The WD5 schedule (field 8) is reported as `Schedule` of the cloud API
+    (`Days`, `Events` with `EventIsOnNextDay`), under the same rule. Unlike
+    the WG4 series, a schedule command holds the complete week, as OJ's
+    gateway sent it in the capture of issue 500, and no state, so the mode
+    stays. Every place gets what is asked, written with `set_field()` on
+    what the thermostat holds. It is read back like a WG4 schedule
+    (`wd5_gateway.READBACK_TIMEOUT`). `WD5LocalAPI.set_schedule()` takes
+    the schedule in the form of the cloud API and decides as for a mode:
+    the gateway for a thermostat the cloud does not reach, `through_cloud`
+    for any other, and the gateway again only when that cloud cannot be
+    reached. Our command was never sent to a real WD5 thermostat.
   - Whether a WD5 floor is heating is in 6.5 of the heartbeat, not in 6.4:
     seen next to a power meter. OJ's cloud counts the energy usage from the
     reports it gets, as minutes of heating times the load. `on_usage` tells
@@ -213,12 +226,13 @@ work on a branch.
 - Coverage is 100%; CI requires at least 90%. Add a test for every bug fix that
   fails without the fix.
 - The gateway tests run a fake thermostat and a fake OJ gateway
-  (`tests/gateway_fakes.py`) against a real `WG4Gateway`, over TLS on the
-  loopback interface. `trustme` creates the certificates, as the hooks reject
-  a committed private key. Timeouts are module constants in `gateway/server.py`,
-  `gateway/wg4_gateway.py` (`READBACK_TIMEOUT`, `UPSTREAM_ANSWER_TIMEOUT`),
-  `gateway/wd5_gateway.py` (`UPSTREAM_ANSWER_TIMEOUT`) and `local.py`; shorten
-  them with `monkeypatch` instead of sleeping.
+  (`tests/gateway_fakes.py`) against a real `WG4Gateway` or `WD5Gateway`,
+  over TLS on the loopback interface. `trustme` creates the certificates, as
+  the hooks reject a committed private key. Timeouts are module constants in
+  `gateway/server.py`, `gateway/wg4_gateway.py` (`READBACK_TIMEOUT`,
+  `UPSTREAM_ANSWER_TIMEOUT`), `gateway/wd5_gateway.py` (`READBACK_TIMEOUT`,
+  `UPSTREAM_ANSWER_TIMEOUT`) and `local.py`; shorten them with `monkeypatch`
+  instead of sleeping.
 - `config.py` (gitignored) holds real credentials for `test_output.py`, a
   manual script. Never commit it, and never print credentials or tokens.
   `test_output.py`'s import order depends on whether `config.py` exists, which

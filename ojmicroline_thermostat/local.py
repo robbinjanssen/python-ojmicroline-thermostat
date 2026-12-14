@@ -315,22 +315,13 @@ class LocalAPI(ABC, Generic[_CloudT, _GatewayT]):
         if not (self.on_gateway(serial) and regulation_mode in self.local_modes):
             # Only the cloud can do this.
             return await in_the_cloud()
-        reason = "did not answer in time"
-        try:
-            # The gateway can take over, so the cloud does not get long.
-            async with asyncio.timeout(CLOUD_TIMEOUT):
-                return await in_the_cloud()
-        except TimeoutError:
-            pass
-        except OJMicrolineError as error:
-            if not cloud_unreachable(error):
-                raise
-            reason = "cannot be reached"
-        _LOGGER.debug(
-            "The cloud API %s; the gateway sets thermostat %s", reason, serial
+        return await self._cloud_or_gateway(
+            serial,
+            in_the_cloud,
+            lambda: self.set_on_gateway(
+                resource, regulation_mode, temperature, duration
+            ),
         )
-        await self.set_on_gateway(resource, regulation_mode, temperature, duration)
-        return True
 
     async def set_on_gateway(
         self,
@@ -637,6 +628,52 @@ class LocalAPI(ABC, Generic[_CloudT, _GatewayT]):
             }
             for serial, data in snapshot.items()
         }
+
+    async def _cloud_or_gateway(
+        self,
+        serial: str,
+        in_the_cloud: Callable[[], Awaitable[bool]],
+        on_gateway: Callable[[], Awaitable[None]],
+    ) -> bool:
+        """Change a thermostat through the cloud, or on the gateway if it fails.
+
+        Only a cloud that cannot be reached, or does not answer within
+        CLOUD_TIMEOUT seconds, lets the gateway step in: a request the cloud
+        API refuses (HTTP 4xx) is an error, which the gateway does not
+        overrule.
+
+        Args:
+        ----
+            serial: The serial number of the thermostat, for the log.
+            in_the_cloud: Makes the change through the cloud API.
+            on_gateway: Makes the change on the gateway.
+
+        Returns:
+        -------
+            What in_the_cloud returned, or True if the gateway made the change.
+
+        Raises:
+        ------
+            OJMicrolineError: The cloud API refused the change, or the gateway
+                failed.
+
+        """
+        reason = "did not answer in time"
+        try:
+            # The gateway can take over, so the cloud does not get long.
+            async with asyncio.timeout(CLOUD_TIMEOUT):
+                return await in_the_cloud()
+        except TimeoutError:
+            pass
+        except OJMicrolineError as error:
+            if not cloud_unreachable(error):
+                raise
+            reason = "cannot be reached"
+        _LOGGER.debug(
+            "The cloud API %s; the gateway sets thermostat %s", reason, serial
+        )
+        await on_gateway()
+        return True
 
     async def _cloud(self, call: Callable[[], Awaitable[_T]]) -> _T:
         """Log in to the cloud API and call it.

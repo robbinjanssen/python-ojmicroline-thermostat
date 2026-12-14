@@ -322,7 +322,8 @@ A WG4 thermostat needs a profile before it can be answered locally, so start
 in relay mode. A WD5 thermostat needs none. The gateway sets the schedule and
 manual modes of a WG4 thermostat, and the schedule, comfort, manual, boost,
 eco and frost protection modes of a WD5 thermostat. Other modes still go
-through the cloud API, which only reaches a thermostat that is relayed.
+through the cloud API, which only reaches a thermostat that is relayed. The
+gateway reads and changes the weekly schedule of both series, see below.
 
 The energy usage comes from the cloud API too, which counts it from the
 reports of a thermostat that OJ's gateway gets. What a thermostat uses while
@@ -362,6 +363,39 @@ thermostat is offline for a moment. When the upload does not come,
 `OJMicrolineUnconfirmedError` tells that the schedule may or may not have
 been kept. This follows what one user reported for one thermostat; this
 library has not run it against a real thermostat yet.
+
+A WD5 thermostat on the gateway reports its weekly schedule as well, so
+`Thermostat.schedule` holds what the thermostat has rather than the copy of
+the cloud, which gets old in local mode. `WD5LocalAPI.set_schedule()` takes a
+whole schedule in that form, seven days of six events each, as the vendor's
+app sends it:
+
+```python
+import copy
+
+
+async def update_group() -> None:
+    ...  # Change the schedule of the thermostat's group in the cloud API.
+
+
+# Monday starts at 6:30 with 21 °C; the days are numbered 1 (Monday) to 7.
+schedule = copy.deepcopy(thermostat.schedule)
+schedule["Days"][0]["Events"][0].update(Clock="06:30:00", Temperature=2100)
+await api.set_schedule(thermostat, schedule, through_cloud=update_group)
+```
+
+It goes where a mode goes. A thermostat that the cloud does not reach, in
+local mode or while OJ's gateway is unreachable, gets it from the gateway,
+which reads it back as it does for a WG4 thermostat. Any other thermostat
+gets it through the cloud, with `through_cloud`: the cloud keeps the schedule
+of a group, so that is a change of the group, which this library leaves to
+the caller. Only when the cloud cannot be reached does the gateway send the
+schedule to a relayed thermostat itself. `can_set_schedule()` and
+`sets_schedule_on_gateway()` tell beforehand. The first event of a day is
+active, the active events are on quarters of an hour and in order, and
+within the limits of the thermostat; `OJMicrolineScheduleError` says what
+does not fit. This follows a capture of one MWD5 thermostat that a user
+reported; the gateway has not sent a schedule to a real WD5 thermostat yet.
 
 ```python
 import asyncio

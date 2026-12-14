@@ -19,10 +19,11 @@ From the thermostat:
                      the floor is heating; 6.4, 6.6 and 6.7 are not known
     field 7          device info: 7.2 the name, 7.3 the time zone in seconds,
                      7.16 the MAC address, 7.17 the load in W
-    field 8          schedule: 8.2 the week, which has a day in every field 1
-                     {1 the number of the day, 2 an event, once per event};
-                     an event is {1 the clock, 2 the temperature, 3 whether
-                     it is active, 4 whether it is on the next day}
+    field 8          schedule: 8.1 the time of the change, 8.2 the week,
+                     which has a day in every field 1 {1 the number of the
+                     day, 2 an event, once per place}; an event is {1 the
+                     clock, 2 the temperature, 3 whether it is active, 4
+                     whether it is on the next day}. 8.3 was 0.
     field 9          state, with only the fields that matter in its mode
     field 12         clock: 12.1 the time, 12.2 the time zone in seconds;
                      12.3 is not known
@@ -36,6 +37,8 @@ To the thermostat:
                      10.2 = 1, the request for the full upload
     field 9          a command: the complete state the thermostat has to
                      take over
+    field 8          a command: the complete schedule the thermostat has to
+                     take over, seven days of six places
 
 State (field 9): 9.1 the time of the change, 9.2 the regulation mode (the
 codes of the cloud API: 1 schedule, 2 comfort, 3 manual, 4 vacation, 6 frost
@@ -43,6 +46,12 @@ protection, 8 boost, 9 eco), 9.3 comfort {1 setpoint, 2 end}, 9.4 manual
 {1 setpoint}, 9.5 vacation {1 enabled, 2 first day, 3 last day, 4 setpoint},
 9.6 boost {1 end} and 9.7 frost protection {1 setpoint}. What 9.8 and 9.9 mean
 is not known.
+
+The schedule has the layout of the WG4 series, see schedule.py, with an event
+on the next day as well. Seen in a capture of an MWD5 with firmware 1013W220
+(issue 500 of the Home Assistant integration): the thermostat has six places a
+day, the active events come first in the order of their times, and a place
+that is switched off keeps its time and temperature.
 
 Setpoints on the wire are in 1/200 °C, the measured temperatures and those of
 the schedule in 1/100 °C. This library uses 1/100 °C everywhere. The times in
@@ -53,9 +62,10 @@ are in the local time of the thermostat, and 1970-01-01 means "not set".
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from ojmicroline_thermostat.const import (
     REGULATION_BOOST,
@@ -75,12 +85,25 @@ from .protobuf import (
     encode_field,
     from_wire,
     set_field,
+    set_repeated,
     to_wire,
 )
+from .schedule import (
+    DAY,
+    DAY_EVENT,
+    SCHEDULE_SLOTS,
+    SCHEDULE_STEP,
+    Slot,
+    changed_days,
+    changed_event,
+    check_temperature,
+    contents,
+    read_days,
+    show_clock,
+    show_hours,
+    week,
+)
 from .wg4 import device_time
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 FIELD_SEQUENCE = 1
 FIELD_ACKNOWLEDGED = 3
@@ -88,6 +111,7 @@ FIELD_WANTS_ANSWER = 4
 FIELD_LOGIN = 5
 FIELD_TELEMETRY = 6
 FIELD_DEVICE_INFO = 7
+FIELD_SCHEDULE = 8
 FIELD_STATE = 9
 FIELD_UPLOAD_REQUEST = 10
 FIELD_SERVER_TIME = 12
@@ -142,6 +166,18 @@ _STATE_PARTS = frozenset(
 )
 # The wire types set_field() writes.
 _SETTABLE = frozenset({VARINT, LENGTH_DELIMITED})
+
+# The names of the days of the schedule, by their number, for a message to a
+# user.
+_DAY_NAMES = {
+    1: "Monday",
+    2: "Tuesday",
+    3: "Wednesday",
+    4: "Thursday",
+    5: "Friday",
+    6: "Saturday",
+    7: "Sunday",
+}
 
 _EMPTY = Message(())
 _UNSET_DAY = date(1970, 1, 1)
@@ -803,6 +839,212 @@ def command(sequence: int, state: bytes) -> bytes:
     )
 
 
+def decode_schedule(schedule: bytes) -> dict[str, Any]:
+    """Translate a schedule to the Schedule field of the cloud API.
+
+    Args:
+    ----
+        schedule: The schedule (field 8) of a thermostat.
+
+    Returns:
+    -------
+        The schedule as the cloud API has it: under Days every day, Monday
+        (WeekDayGrpNo 1) first, each with its six places under Events.
+        ScheduleType is the place of the event in the day, Clock its time as
+        HH:MM:SS, Temperature its temperature in 1/100 °C, Active whether it
+        is switched on, and EventIsOnNextDay whether it is after midnight.
+
+    Raises:
+    ------
+        ValueError: The schedule is malformed, or does not have seven days
+            of six events each.
+
+    """
+    days = read_days(week(schedule), next_day=True)
+    return {
+        "Days": [
+            {
+                "WeekDayGrpNo": number,
+                "Events": [
+                    {
+                        "ScheduleType": place,
+                        "Clock": show_clock(slot.seconds),
+                        "Temperature": slot.temperature,
+                        "Active": slot.active,
+                        "EventIsOnNextDay": slot.next_day,
+                    }
+                    for place, slot in enumerate(days[number])
+                ],
+            }
+            for number in sorted(days)
+        ]
+    }
+
+
+def decode_schedule_fields(message: Message) -> dict[str, Any]:
+    """Translate the schedule of a message to the Schedule field of the cloud API.
+
+    A schedule that is not understood is left out rather than refused: the
+    gateway passes it back to the thermostat as it is, and the rest of the
+    message still counts.
+
+    Returns
+    -------
+        The Schedule field, see decode_schedule(); empty if the message has
+        no schedule, or one that is not understood.
+
+    """
+    schedule = message.data(FIELD_SCHEDULE)
+    if schedule is None:
+        return {}
+    try:
+        return {"Schedule": decode_schedule(schedule)}
+    except ValueError:
+        return {}
+
+
+def check_schedule(
+    schedule: Mapping[str, Any],
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> dict[int, list[Slot]]:
+    """Check a schedule in the form of the cloud API, and read its places.
+
+    The schedule has seven days, each once, numbered 1 for Monday to 7 for
+    Sunday; 0 counts as Sunday too. A day has six events, its places, in the
+    order of the places. An event has Clock (HH:MM:SS), Temperature (in
+    1/100 °C), Active and, if it is after midnight, EventIsOnNextDay. That is
+    what decode_schedule() returns, and the Schedule of the cloud API.
+
+    The first event of a day is active and on that day. The active events
+    are on quarters of an hour, in the order of their times, and within the
+    limits of the thermostat. These are the rules of the vendor's apps, as
+    far as they do not depend on the place: the apps also give every place a
+    window of times, which is not checked here. What a place that is
+    switched off holds is not checked, as the thermostat keeps any value
+    there.
+
+    Args:
+    ----
+        schedule: The schedule.
+        minimum: The lowest temperature the thermostat allows, if known.
+        maximum: The highest temperature the thermostat allows, if known.
+
+    Returns:
+    -------
+        The six places of every day, by its number.
+
+    Raises:
+    ------
+        ValueError: The schedule is not in the form of the cloud API, or does
+            not fit the rules.
+
+    """
+    days = _requested_days(schedule)
+    for number, slots in days.items():
+        name = _DAY_NAMES[number]
+        if not slots[0].active or slots[0].next_day:
+            msg = f"{name}: the first event of a day must be active, on that day."
+            raise ValueError(msg)
+        previous = -1
+        for slot in slots:
+            if not slot.active:
+                continue
+            at = f"{name} {show_hours(slot.seconds)}"
+            if slot.seconds % SCHEDULE_STEP:
+                msg = f"{at}: times must be on a quarter of an hour."
+                raise ValueError(msg)
+            position = slot.seconds + DAY * slot.next_day
+            if position <= previous:
+                msg = f"{at}: the active events of a day must be in order."
+                raise ValueError(msg)
+            previous = position
+            try:
+                check_temperature(slot.temperature, minimum, maximum)
+            except ValueError as error:
+                msg = f"{at}: {error}"
+                raise ValueError(msg) from error
+    return days
+
+
+def changed_schedule(
+    schedule: bytes,
+    days: Mapping[int, Sequence[Slot]],
+    moment: datetime | None = None,
+) -> bytes:
+    """Return a schedule with the places of every day replaced.
+
+    Every place gets what is asked for it, as OJ's gateway sends the whole
+    week. Only the fields that change are written: every other byte stays as
+    the thermostat sent it, down to what is not understood, such as 8.3. The
+    schedule gets a new time if anything changed.
+
+    Args:
+    ----
+        schedule: The schedule (field 8) the thermostat sent last.
+        days: The six places of every day, by its number, see
+            check_schedule().
+        moment: The time of the change as a timezone-aware moment; now when
+            omitted.
+
+    Returns:
+    -------
+        The encoded schedule; the same bytes if nothing changes.
+
+    Raises:
+    ------
+        ValueError: The schedule is not understood, see decode_schedule(), or
+            a day does not have six places.
+
+    """
+
+    def change(number: int, day: bytes, _current: list[Slot]) -> bytes:
+        wanted = days[number]
+        events = contents(Message.parse(day), DAY_EVENT)
+        if len(wanted) != len(events):
+            msg = f"A day needs {len(events)} places, not {len(wanted)}"
+            raise ValueError(msg)
+        return set_repeated(
+            day,
+            DAY_EVENT,
+            [
+                changed_event(
+                    event,
+                    active=slot.active,
+                    at=(slot.seconds, slot.temperature),
+                    next_day=slot.next_day,
+                )
+                for event, slot in zip(events, wanted, strict=True)
+            ],
+        )
+
+    return changed_days(schedule, change, device_time(moment), next_day=True)
+
+
+def schedule_command(sequence: int, schedule: bytes) -> bytes:
+    """Build the message that makes the thermostat take over a schedule.
+
+    It has the shape of the command of OJ's gateway: the sequence number,
+    4 = 1, and the schedule. It holds no state, so the mode and the setpoints
+    stay as they are.
+
+    Args:
+    ----
+        sequence: The sequence number, which the thermostat acknowledges.
+        schedule: The complete schedule (field 8), see changed_schedule().
+
+    Returns:
+    -------
+        The encoded message.
+
+    """
+    return (
+        encode_field(FIELD_SEQUENCE, sequence)
+        + encode_field(FIELD_WANTS_ANSWER, 1)
+        + encode_field(FIELD_SCHEDULE, schedule)
+    )
+
+
 def describe(message: Message) -> str:
     """Summarise a message for debug logs.
 
@@ -836,6 +1078,88 @@ def describe(message: Message) -> str:
         if name in fields
     ]
     return " ".join(parts + unknown)
+
+
+def _requested_days(schedule: Mapping[str, Any]) -> dict[int, list[Slot]]:
+    """Read the places of a schedule in the form of the cloud API.
+
+    Raises
+    ------
+        ValueError: The schedule is not in that form.
+
+    """
+    days = schedule.get("Days") if isinstance(schedule, Mapping) else None
+    by_number: dict[int, Mapping[str, Any]] = {}
+    count = 0
+    if isinstance(days, Sequence) and not isinstance(days, str):
+        count = len(days)
+        for day in days:
+            number = _day_number(day)
+            if number is not None:
+                by_number.setdefault(number, day)
+    if count != 7 or sorted(by_number) != list(range(1, 8)):
+        msg = (
+            "A schedule needs seven days, each once, numbered 1 for Monday to "
+            "7 for Sunday."
+        )
+        raise ValueError(msg)
+    read = {}
+    for number, day in sorted(by_number.items()):
+        name = _DAY_NAMES[number]
+        events = day.get("Events")
+        if (
+            not isinstance(events, Sequence)
+            or isinstance(events, str)
+            or len(events) != SCHEDULE_SLOTS
+        ):
+            msg = f"{name}: a day needs {SCHEDULE_SLOTS} events, active or not."
+            raise ValueError(msg)
+        slots = []
+        for place, event in enumerate(events, start=1):
+            slot = _requested_slot(event)
+            if slot is None:
+                msg = f"{name}: event {place} is not understood."
+                raise ValueError(msg)
+            slots.append(slot)
+        read[number] = slots
+    return read
+
+
+def _day_number(day: Any) -> int | None:
+    """Return the number of a day of the cloud API, 0 for Sunday counting as 7."""
+    if not isinstance(day, Mapping):
+        return None
+    number = day.get("WeekDayGrpNo")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None
+    return 7 if number == 0 else number
+
+
+def _requested_slot(event: Any) -> Slot | None:
+    """Read an event of the cloud API; None if it is not understood."""
+    if not isinstance(event, Mapping):
+        return None
+    clock = event.get("Clock")
+    temperature = event.get("Temperature")
+    active = event.get("Active")
+    next_day = event.get("EventIsOnNextDay", False)
+    if not isinstance(temperature, int) or isinstance(temperature, bool):
+        return None
+    if (
+        not isinstance(clock, str)
+        or temperature < 0
+        or not isinstance(active, bool)
+        or not isinstance(next_day, bool)
+    ):
+        return None
+    try:
+        moment = time.fromisoformat(clock)
+    except ValueError:
+        return None
+    if moment.microsecond or moment.tzinfo is not None:
+        return None
+    seconds = moment.hour * 3600 + moment.minute * 60 + moment.second
+    return Slot(seconds, temperature, active, next_day)
 
 
 def _server_time(moment: datetime | None) -> bytes:
