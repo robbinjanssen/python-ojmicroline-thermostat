@@ -345,6 +345,56 @@ async def test_end_counts_summer_time(
 
 
 @pytest.mark.parametrize(
+    ("known", "time_zone"),
+    [
+        ({"TimeZone": 3600}, 3600),
+        ({"TimeZone": 3600, "DaylightSavingActive": False}, 3600),
+        # Without the clock, the time zone is taken to be the standard time.
+        ({"TimeZone": 3600, "DaylightSavingActive": True}, 7200),
+        # The clock of the thermostat decides between the two.
+        ({"TimeZone": 3600, "DaylightSavingActive": True, "ClockOffset": 3600}, 3600),
+        ({"TimeZone": 3600, "DaylightSavingActive": False, "ClockOffset": 7200}, 7200),
+        ({"TimeZone": 3600, "ClockOffset": 7320}, 7200),
+        ({"TimeZone": 3600, "ClockOffset": 3480}, 3600),
+        # A clock that is neither does not count, such as one not set yet.
+        ({"TimeZone": 3600, "ClockOffset": 7321}, 3600),
+        ({"TimeZone": 3600, "DaylightSavingActive": True, "ClockOffset": 0}, 7200),
+        ({"TimeZone": 3600, "ClockOffset": True}, 3600),
+        ({"TimeZone": 3600, "ClockOffset": "7200"}, 3600),
+        # Summer time at UTC+12 is UTC-11 on a clock without its day.
+        ({"TimeZone": 43200, "ClockOffset": -39600}, 46800),
+        ({"TimeZone": -36000, "ClockOffset": 50400}, -36000),
+        ({}, None),
+        ({"TimeZone": True, "ClockOffset": 1}, None),
+        ({"TimeZone": "3600", "ClockOffset": 3600}, None),
+    ],
+)
+def test_thermostat_time_zone(known: dict[str, Any], time_zone: int | None) -> None:
+    """The clock of the thermostat tells whether it keeps summer time."""
+    assert wd5_local.thermostat_time_zone(known) == time_zone
+
+
+async def test_end_follows_the_clock_of_the_thermostat(
+    api: WD5LocalAPI, gateway: WD5Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The offset the gateway reports at the login decides the end."""
+    asked: list[tuple[int, int]] = []
+
+    def local_in(length: int, zone: int) -> datetime:
+        asked.append((length, zone))
+        return END
+
+    monkeypatch.setattr(wd5_local, "local_in", local_in)
+    _report(gateway, SERIAL, Online=True)
+    thermostat = await _thermostat(api)
+    api._snapshot[SERIAL]["DaylightSavingActive"] = True  # pylint: disable=protected-access
+    _report(gateway, SERIAL, ClockOffset=3600)
+
+    assert await api.set_regulation_mode(thermostat, REGULATION_BOOST, None, 90)
+    assert asked == [(60, 3600)]
+
+
+@pytest.mark.parametrize(
     ("time_zone", "error"),
     [(None, "not known"), ("3600", "not known"), (86400, "impossible time zone")],
 )

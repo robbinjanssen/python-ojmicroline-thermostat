@@ -505,6 +505,31 @@ def encode_date_time(local: datetime | None) -> bytes:
     return _with_end(b"", local)
 
 
+def clock_offset(clock: time, moment: datetime | None = None) -> int:
+    """Return how far the clock of a thermostat is ahead of UTC.
+
+    The login holds the clock without its day, so the offset is taken to be
+    less than half a day either way.
+
+    Args:
+    ----
+        clock: The clock of the thermostat, as its login tells it.
+        moment: The timezone-aware moment of the login; now when omitted.
+
+    Returns:
+    -------
+        The offset in seconds, from -43200 up to but not including 43200.
+
+    """
+    if moment is None:
+        moment = datetime.now(tz=UTC)
+    moment = moment.astimezone(UTC)
+    local = clock.hour * 3600 + clock.minute * 60 + clock.second
+    utc = moment.hour * 3600 + moment.minute * 60 + moment.second
+    half_day = _SECONDS_PER_DAY // 2
+    return (local - utc + half_day) % _SECONDS_PER_DAY - half_day
+
+
 def local_in(minutes: int, time_zone: int, moment: datetime | None = None) -> datetime:
     """Return the local time of a thermostat, some minutes from a moment.
 

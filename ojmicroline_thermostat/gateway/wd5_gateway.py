@@ -36,6 +36,7 @@ from .wd5 import (
     Vacation,
     answer,
     changed_state,
+    clock_offset,
     command,
     completed_state,
     decode_login,
@@ -217,6 +218,18 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
         login = decode_login(message)
         return None if login is None else login.serial
 
+    def _logged_in(self, link: _WD5Link, login: Message) -> None:
+        # The clock of the thermostat is the time it reads the end of a
+        # comfort hold or a boost in, whether or not it keeps summer time.
+        decoded = decode_login(login)
+        if decoded is None or decoded.clock is None:
+            return
+        offset = clock_offset(decoded.clock)
+        self._event(
+            "Thermostat %s keeps its clock %+d seconds from UTC", link.serial, offset
+        )
+        self._report_fields(link, {"ClockOffset": offset})
+
     def _describe(self, message: Message) -> str:
         return describe(message)
 
@@ -273,7 +286,10 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
 
     def _report(self, link: _WD5Link, message: Message) -> None:
         """Keep what a message says about the thermostat, and pass it on."""
-        fields = decode_telemetry(message) | decode_state(message)
+        self._report_fields(link, decode_telemetry(message) | decode_state(message))
+
+    def _report_fields(self, link: _WD5Link, fields: dict[str, Any]) -> None:
+        """Keep some fields of the thermostat, and pass them on."""
         if fields:
             link.values.update(fields)
             self._notify(self.on_state, link.serial, fields)
