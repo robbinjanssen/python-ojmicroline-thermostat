@@ -38,6 +38,7 @@ from ojmicroline_thermostat.exceptions import (
     OJMicrolineConnectionError,
     OJMicrolineError,
     OJMicrolineTimeoutError,
+    OJMicrolineUnconfirmedError,
 )
 
 from .protobuf import FRAME_MARKER, MAX_FRAME, Message, encode_frame, split_frames
@@ -394,6 +395,11 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         # number: that says nothing about the other thermostats.
         self._upstream_failed_at: float | None = None
         self._login_failed_at: dict[str, float] = {}
+        # Who waits for a thermostat to upload its schedule, by serial number:
+        # the connection it accepted the schedule on, which a new one has to
+        # replace first, and the future that gets the schedule. A thermostat
+        # takes no command while it reconnects, so it has one at most.
+        self._readbacks: dict[str, tuple[_LinkT, asyncio.Future[bytes]]] = {}
 
     @property
     def port(self) -> int | None:
@@ -439,7 +445,12 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         self._event("The gateway listens on port %s (%s mode)", self.port, self.mode)
 
     async def stop(self) -> None:
-        """Stop listening and close the connection of every thermostat."""
+        """Stop listening, close every connection, and end every read-back."""
+        readbacks, self._readbacks = self._readbacks, {}
+        for _, waiter in readbacks.values():
+            if not waiter.done():
+                msg = "The gateway stopped before the thermostat confirmed."
+                waiter.set_exception(OJMicrolineConnectionError(msg))
         server, self._server = self._server, None
         if server is None:
             return
@@ -709,6 +720,80 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         if not sent.waiting.done():
             sent.waiting.set_result(answer == _ACCEPTED)
         return True
+
+    # --- Reading back a schedule ---------------------------------------------
+
+    def _reconnect_to_read_back(
+        self, link: _LinkT, readback: asyncio.Future[bytes]
+    ) -> None:
+        """Close a connection, to read back what the thermostat kept.
+
+        A thermostat acknowledges a schedule without uploading it again, and
+        uploads it on its next connection. Call this from the accept callback
+        of the command, while the command still holds the connection, so no
+        other command is sent on it.
+
+        Args:
+        ----
+            link: The connection the thermostat accepted the schedule on.
+            readback: Gets the schedule the thermostat uploads on a new
+                connection, see _uploaded_schedule().
+
+        """
+        self._readbacks[link.serial] = (link, readback)
+        self._event("Reconnecting thermostat %s to read back its schedule", link.serial)
+        self._close(link)
+
+    def _uploaded_schedule(self, link: _LinkT, schedule: bytes) -> None:
+        """Hand a schedule a thermostat uploaded to who waits for it.
+
+        Only a schedule of a new connection counts: that is the one the
+        thermostat kept.
+        """
+        replaced, waiter = self._readbacks.get(link.serial, (link, None))
+        if replaced is not link and waiter is not None and not waiter.done():
+            waiter.set_result(schedule)
+
+    async def _read_back(
+        self, serial: str, readback: asyncio.Future[bytes], within: float
+    ) -> bytes:
+        """Wait for the schedule a thermostat uploads after it connected anew.
+
+        Args:
+        ----
+            serial: The serial number of the thermostat.
+            readback: Gets the schedule, see _reconnect_to_read_back().
+            within: How long the thermostat gets, in seconds.
+
+        Returns:
+        -------
+            The schedule, as the thermostat uploaded it.
+
+        Raises:
+        ------
+            OJMicrolineUnconfirmedError: The schedule did not come in time.
+            OJMicrolineConnectionError: The gateway stopped first.
+
+        """
+        try:
+            async with asyncio.timeout(within):
+                return await readback
+        except TimeoutError as error:
+            self._event(
+                "Thermostat %s did not upload its schedule within %g seconds",
+                serial,
+                within,
+                level=logging.WARNING,
+            )
+            msg = (
+                "The thermostat accepted the schedule, but did not confirm that "
+                "it kept it."
+            )
+            raise OJMicrolineUnconfirmedError(msg) from error
+        finally:
+            # A thermostat has one read-back at most; stop() may have taken
+            # it away already.
+            self._readbacks.pop(serial, None)
 
     # --- Connections ------------------------------------------------------------
 

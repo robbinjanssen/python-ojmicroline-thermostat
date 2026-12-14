@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 from ojmicroline_thermostat.exceptions import (
     OJMicrolineConnectionError,
     OJMicrolineError,
-    OJMicrolineUnconfirmedError,
 )
 
 from .profile import DeviceProfile
@@ -184,11 +183,6 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
         )
         self.profiles: dict[str, DeviceProfile] = dict(profiles or {})
         self.on_profile: ProfileListener | None = None
-        # Who waits for a thermostat to upload its schedule, by serial number:
-        # the connection it accepted the schedule on, which a new one has to
-        # replace first, and the future that gets the schedule. A thermostat
-        # takes no command while it reconnects, so it has one at most.
-        self._readbacks: dict[str, tuple[_WG4Link, asyncio.Future[bytes]]] = {}
 
     async def set_mode(
         self, serial: str, mode: int, temperature: int | None = None
@@ -315,14 +309,9 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
                     # Nobody waits for the confirmation, and another command
                     # may be on this connection by now.
                     return
-                # Closed while the command still holds the connection, so no
-                # other command is sent on it; the thermostat connects again
-                # by itself, and uploads what it kept.
-                self._readbacks[serial] = (link, readback)
-                self._event(
-                    "Reconnecting thermostat %s to read back its schedule", serial
-                )
-                self._close(link)
+                # The thermostat connects again by itself, and uploads what
+                # it kept.
+                self._reconnect_to_read_back(link, readback)
 
             return (lambda sequence: schedule_command(sequence, held, changed)), accept
 
@@ -332,7 +321,12 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
                 return
         finally:
             waiting[0] = False
-        stored = await self._read_back(serial, readback)
+        stored = await self._read_back(serial, readback, READBACK_TIMEOUT)
+        try:
+            decode_schedule(stored)
+        except ValueError as error:
+            msg = "The schedule of the thermostat is not understood."
+            raise OJMicrolineError(msg) from error
         if _active(stored, chosen) != _active(sent[0], chosen):
             self._event(
                 "Thermostat %s uploaded another schedule than it accepted",
@@ -342,60 +336,6 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
             msg = "The thermostat did not keep the schedule it was sent."
             raise OJMicrolineError(msg)
         self._event("Thermostat %s kept the new schedule", serial)
-
-    async def stop(self) -> None:
-        """Stop listening, close every connection, and end every read-back."""
-        readbacks, self._readbacks = self._readbacks, {}
-        for _, waiter in readbacks.values():
-            if not waiter.done():
-                msg = "The gateway stopped before the thermostat confirmed."
-                waiter.set_exception(OJMicrolineConnectionError(msg))
-        await super().stop()
-
-    async def _read_back(self, serial: str, readback: asyncio.Future[bytes]) -> bytes:
-        """Wait for the schedule a thermostat uploads after it connected anew.
-
-        Args:
-        ----
-            serial: The serial number of the thermostat.
-            readback: Gets the schedule, see _observe().
-
-        Returns:
-        -------
-            The schedule.
-
-        Raises:
-        ------
-            OJMicrolineUnconfirmedError: The schedule did not come in time.
-            OJMicrolineConnectionError: The gateway stopped first.
-            OJMicrolineError: The schedule is not understood.
-
-        """
-        try:
-            async with asyncio.timeout(READBACK_TIMEOUT):
-                stored = await readback
-        except TimeoutError as error:
-            self._event(
-                "Thermostat %s did not upload its schedule within %g seconds",
-                serial,
-                READBACK_TIMEOUT,
-                level=logging.WARNING,
-            )
-            msg = (
-                "The thermostat accepted the schedule, but did not confirm that "
-                "it kept it."
-            )
-            raise OJMicrolineUnconfirmedError(msg) from error
-        finally:
-            # A thermostat has one read-back at most; stop() may have taken
-            # it away already.
-            self._readbacks.pop(serial, None)
-        try:
-            decode_schedule(stored)
-        except ValueError as error:
-            msg = "The schedule of the thermostat is not understood."
-            raise OJMicrolineError(msg) from error
-        return stored
 
     # --- What a WG4 thermostat says and expects -------------------------------
 
@@ -439,13 +379,8 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
     def _observe(self, link: _WG4Link, message: Message) -> None:
         self._take_over(link, message)
         schedule = message.data(FIELD_SCHEDULE)
-        if schedule is None:
-            return
-        # A schedule the thermostat uploads on a new connection is the one it
-        # kept.
-        replaced, waiter = self._readbacks.get(link.serial, (link, None))
-        if replaced is not link and waiter is not None and not waiter.done():
-            waiter.set_result(schedule)
+        if schedule is not None:
+            self._uploaded_schedule(link, schedule)
 
     def _observe_upstream(self, link: _WG4Link, frame: bytes, message: Message) -> None:
         self._record(link, frame, message)
