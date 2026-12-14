@@ -793,8 +793,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             await self._serve(reader, link)
         else:
             # The thermostat should be relayed: keep trying OJ's gateway.
-            retry = asyncio.create_task(self._retry_upstream(link, login))
-            self._track(retry)
+            retry = self._start_retry(link, login)
             try:
                 await self._serve(reader, link)
             finally:
@@ -803,16 +802,20 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     async def _serve(self, reader: asyncio.StreamReader, link: _LinkT) -> None:
         while True:
             async with asyncio.timeout(IDLE_TIMEOUT):
-                message = Message.parse(await read_frame(reader))
-            self._log("Thermostat", link, message)
-            self._refuse_second_login(message)
-            if self._is_answer(message):
-                self._answered(link, message)
-                continue
-            self._observe(link, message)
-            answer = self._reply(link, message)
-            if answer:
-                await self._write(link, answer)
+                body = await read_frame(reader)
+            await self._serve_message(link, Message.parse(body))
+
+    async def _serve_message(self, link: _LinkT, message: Message) -> None:
+        """Answer one message of a thermostat that is answered locally."""
+        self._log("Thermostat", link, message)
+        self._refuse_second_login(message)
+        if self._is_answer(message):
+            self._answered(link, message)
+            return
+        self._observe(link, message)
+        answer = self._reply(link, message)
+        if answer:
+            await self._write(link, answer)
 
     async def _write(self, link: _LinkT, frames: bytes) -> None:
         """Send a thermostat frames of the gateway's own.
@@ -852,6 +855,12 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         if serial is not None:
             msg = "A second login on the same connection"
             raise ValueError(msg)
+
+    def _start_retry(self, link: _LinkT, login: bytes) -> asyncio.Task[None]:
+        """Keep trying OJ's gateway for a thermostat that is answered locally."""
+        retry = asyncio.create_task(self._retry_upstream(link, login))
+        self._track(retry)
+        return retry
 
     async def _retry_upstream(self, link: _LinkT, login: bytes) -> None:
         """Make a thermostat connect again once OJ's gateway can be used.
