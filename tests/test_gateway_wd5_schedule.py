@@ -4,7 +4,9 @@ CAPTURED is the command OJ's gateway sent an MWD5 thermostat with firmware
 1013W220 when its owner saved a schedule in the vendor's app, as captured
 in issue 500 of the Home Assistant integration (without frame start and
 length). The thermostat acknowledged it, and every full upload after that
-held the same schedule place for place, with only 8.1 changed.
+held the same schedule place for place, with only 8.1 changed. The factory
+schedule the thermostat uploaded before that change, and an upload two weeks
+after it, are from the same issue.
 
 Schedules that the thermostat uploads in these tests are made up in the same
 layout, some with fields this library does not know: those have to go back to
@@ -96,6 +98,58 @@ CAPTURED_SCHEDULE = Message.parse(CAPTURED).data(8) or b""
 CAPTURED_TIME = 849192281
 LIMITS = (500, 4000)
 
+# Field 8 of two full uploads of the same thermostat, with tag and length:
+# the factory schedule, before any change in the app, and the schedule of
+# CAPTURED on 2026-12-14, two weeks after the app sent it.
+FACTORY_UPLOAD = bytes.fromhex(
+    "42f10508dad2e8940312e6050a680801120f0a0608061000180010e01218012000120f0a"
+    "0608081000180010d00f18012000120f0a06080c1000180010c41318002000120f0a0608"
+    "0d1000180010d00f18002000120f0a0608111000180010e01218012000120f0a06081710"
+    "00180010d00f180120000a680802120f0a0608061000180010e01218012000120f0a0608"
+    "081000180010d00f18012000120f0a06080c1000180010c41318002000120f0a06080d10"
+    "00180010d00f18002000120f0a0608111000180010e01218012000120f0a060817100018"
+    "0010d00f180120000a680803120f0a0608061000180010e01218012000120f0a06080810"
+    "00180010d00f18012000120f0a06080c1000180010c41318002000120f0a06080d100018"
+    "0010d00f18002000120f0a0608111000180010e01218012000120f0a0608171000180010"
+    "d00f180120000a680804120f0a0608061000180010e01218012000120f0a060808100018"
+    "0010d00f18012000120f0a06080c1000180010c41318002000120f0a06080d1000180010"
+    "d00f18002000120f0a0608111000180010e01218012000120f0a0608171000180010d00f"
+    "180120000a680805120f0a0608061000180010e01218012000120f0a0608081000180010"
+    "d00f18012000120f0a06080c1000180010c41318002000120f0a06080d1000180010d00f"
+    "18002000120f0a0608111000180010e01218012000120f0a0608171000180010d00f1801"
+    "20000a680806120f0a0608081000180010c41318012000120f0a0608001000180010f403"
+    "18002000120f0a0608001000180010f40318002000120f0a0608001000180010f4031800"
+    "2000120f0a0608001000180010f40318002000120f0a0608171000180010d00f18012000"
+    "0a680807120f0a0608081000180010c41318012000120f0a0608001000180010f4031800"
+    "2000120f0a0608001000180010f40318002000120f0a0608001000180010f40318002000"
+    "120f0a0608001000180010f40318002000120f0a0608171000180010d00f180120001800"
+)
+APP_UPLOAD = bytes.fromhex(
+    "42f10508b9aff7940312e6050a680801120f0a0608061000180010881218012000120f0a"
+    "0608081000180010a50918012000120f0a0608121000180010f91118012000120f0a0608"
+    "171000180010b00918012000120f0a0608111000180010c41318002000120f0a06081710"
+    "00180010d00f180020000a680802120f0a0608061000180010881218012000120f0a0608"
+    "081000180010a50918012000120f0a0608121000180010f91118012000120f0a06081710"
+    "00180010b00918012000120f0a0608111000180010c41318002000120f0a060817100018"
+    "0010d00f180020000a680803120f0a0608061000180010881218012000120f0a06080810"
+    "00180010a50918012000120f0a0608121000180010f91118012000120f0a060817100018"
+    "0010b00918012000120f0a0608111000180010c41318002000120f0a0608171000180010"
+    "d00f180020000a680804120f0a0608061000180010881218012000120f0a060808100018"
+    "0010a50918012000120f0a0608121000180010f91118012000120f0a0608171000180010"
+    "b00918012000120f0a0608111000180010c41318002000120f0a0608171000180010d00f"
+    "180020000a680805120f0a0608061000180010881218012000120f0a0608081000180010"
+    "a50918012000120f0a0608121000180010f91118012000120f0a0608171000180010b009"
+    "18012000120f0a0608111000180010c41318002000120f0a0608171000180010d00f1800"
+    "20000a680806120f0a0608071000180010881218012000120f0a06080a10001800108b0e"
+    "18012000120f0a0608121000180010f91118012000120f0a0608171000180010b0091801"
+    "2000120f0a0608111000180010c41318002000120f0a0608171000180010d00f18002000"
+    "0a680807120f0a0608071000180010881218012000120f0a06080a10001800108b0e1801"
+    "2000120f0a0608121000180010f91118012000120f0a0608171000180010b00918012000"
+    "120f0a0608111000180010c41318002000120f0a0608171000180010d00f180020001800"
+)
+FACTORY_SCHEDULE = Message.parse(FACTORY_UPLOAD).data(8) or b""
+APP_SCHEDULE = Message.parse(APP_UPLOAD).data(8) or b""
+
 
 def _events(*events: tuple[str, int, bool]) -> list[dict[str, Any]]:
     """Build the events of a day as the cloud API has them."""
@@ -131,6 +185,34 @@ WEEKEND = _events(
 CAPTURED_DAYS: dict[str, Any] = {
     "Days": [
         {"WeekDayGrpNo": number, "Events": WORKDAY if number <= 5 else WEEKEND}
+        for number in range(1, 8)
+    ]
+}
+
+
+# The factory schedule: switched-off places between active ones.
+FACTORY_WORKDAY = _events(
+    ("06:00:00", 2400, True),
+    ("08:00:00", 2000, True),
+    ("12:00:00", 2500, False),
+    ("13:00:00", 2000, False),
+    ("17:00:00", 2400, True),
+    ("23:00:00", 2000, True),
+)
+FACTORY_WEEKEND = _events(
+    ("08:00:00", 2500, True),
+    ("00:00:00", 500, False),
+    ("00:00:00", 500, False),
+    ("00:00:00", 500, False),
+    ("00:00:00", 500, False),
+    ("23:00:00", 2000, True),
+)
+FACTORY_DAYS: dict[str, Any] = {
+    "Days": [
+        {
+            "WeekDayGrpNo": number,
+            "Events": FACTORY_WORKDAY if number <= 5 else FACTORY_WEEKEND,
+        }
         for number in range(1, 8)
     ]
 }
@@ -172,6 +254,28 @@ def test_captured_schedule_is_a_schedule_of_the_model() -> None:
     ]
     assert [event.date.hour for event in schedule.days[6]] == [7, 10, 18, 23]
     assert schedule.get_lowest_temperature() == 1189
+
+
+def test_thermostat_keeps_the_schedule_of_the_app() -> None:
+    """Two weeks on, the thermostat uploads what the app sent, apart from 8.1."""
+    uploaded = Message.parse(APP_SCHEDULE)
+    sent = Message.parse(CAPTURED_SCHEDULE)
+    assert uploaded.varint(1) != sent.varint(1)
+    assert uploaded.fields[1:] == sent.fields[1:]
+    assert decode_schedule(APP_SCHEDULE) == CAPTURED_DAYS
+
+
+def test_decode_factory_schedule() -> None:
+    """The factory schedule has switched-off places between active ones."""
+    assert decode_schedule(FACTORY_SCHEDULE) == FACTORY_DAYS
+    days = check_schedule(FACTORY_DAYS, *LIMITS)
+    assert [slot.active for slot in days[1]] == [True, True, False, False, True, True]
+    assert changed_schedule(FACTORY_SCHEDULE, days) == FACTORY_SCHEDULE
+
+    # The model, like the integration, skips the places that are switched off.
+    schedule = Schedule.from_json(decode_schedule(FACTORY_SCHEDULE))
+    assert [event.date.hour for event in schedule.days[0]] == [6, 8, 17, 23]
+    assert [event.temperature for event in schedule.days[6]] == [2500, 2000]
 
 
 def test_decode_schedule_reads_the_next_day() -> None:
@@ -345,6 +449,16 @@ def test_changed_schedule_is_what_ojs_gateway_sends() -> None:
     moment = EPOCH + timedelta(seconds=CAPTURED_TIME)
     days = check_schedule(CAPTURED_DAYS)
     assert changed_schedule(before, days, moment) == CAPTURED_SCHEDULE
+
+
+def test_changed_factory_schedule_is_what_ojs_gateway_sent() -> None:
+    """From the factory schedule, the app's change is built byte for byte.
+
+    The app's change of CAPTURED was the first change of the thermostat.
+    """
+    moment = EPOCH + timedelta(seconds=CAPTURED_TIME)
+    days = check_schedule(CAPTURED_DAYS)
+    assert changed_schedule(FACTORY_SCHEDULE, days, moment) == CAPTURED_SCHEDULE
 
 
 def test_changed_schedule_keeps_what_it_does_not_know() -> None:

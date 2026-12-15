@@ -538,8 +538,10 @@ only sends it itself when the cloud does not reach the thermostat.
 Reported in
 [issue 500 of the integration](https://github.com/robbinjanssen/home-assistant-ojmicroline-thermostat/issues/500),
 from a capture of an MWD5 thermostat (label MWD5-1999-SLC3, a Schlüter
-DH E RT6/BW) with firmware 1013W220, of the Schlüter app in Europe; not seen
-by this library yet. The two commands of OJ's gateway in it are pinned in
+DH E RT6/BW) with firmware 1013W220, of the Schlüter app in Europe, and
+seen there with 2.7.0b1 of the integration (below). The command of OJ's
+gateway in it, the factory schedule the thermostat uploaded before any
+change, and an upload two weeks after the change are pinned in
 [`tests/test_gateway_wd5_schedule.py`](../tests/test_gateway_wd5_schedule.py).
 
 - Field 8 has the layout of the WG4 series: 8.1 the time of the change, 8.2
@@ -547,11 +549,17 @@ by this library yet. The two commands of OJ's gateway in it are pinned in
   Sunday; 2 an event, once per place}, and 8.3, which was 0. An event is
   {1 the clock: 1 hour, 2 minute, 3 second; 2 the temperature in 1/100 °C;
   3 whether it is active; 4 whether it is on the next day}.
-- The thermostat has six places a day. The active events come first, in the
-  order of their times; a place that is switched off keeps its old time and
-  temperature. The temperatures were what the app sent, such as 23.12 °C.
+- The thermostat has six places a day. The active events are in the order
+  of their times; a place that is switched off keeps its old time and
+  temperature. After a change in the app the active events came first. The
+  factory schedule has switched-off places between active ones: on Monday
+  to Friday places 1, 2, 5 and 6 are active, and 3 and 4 not; on Saturday
+  and Sunday places 1 and 6, and 2 to 5 hold 00:00 and 5.00 °C. The
+  thermostat ran that schedule. The temperatures were what the app sent,
+  such as 23.12 °C.
 - When the owner saved a schedule in the app, OJ's gateway sent two
-  commands within one second: one with sequence 5, 4 = 1 and in field 8 the
+  commands within one second (from the factory schedule, the first is
+  what `changed_schedule()` builds byte for byte): one with sequence 5, 4 = 1 and in field 8 the
   complete week, all seven days with all six places, and one with sequence 6
   and a complete state (field 9) in the schedule mode. The thermostat
   acknowledged both within two seconds. It did not upload the schedule again
@@ -576,17 +584,21 @@ and sends the command of OJ's gateway: 4 = 1 and the complete week in field
 the thermostat holds: what it uploaded or accepted last, or what OJ's gateway
 has under way. Only the fields that change are written, so 8.3 and every
 other byte that is not understood go back as they came, and 8.1 gets the
-time of the change. Nothing is sent when nothing changes. Our own command
-was never sent to a real WD5 thermostat; its shape is the one in the capture
-byte for byte.
+time of the change. Nothing is sent when nothing changes. Seen on the MWD5
+of the capture, in local mode: six schedules sent this way were each
+acknowledged within a second, and each was in the next full upload.
 
 The gateway does not send a state after the schedule. The second command of
 OJ's gateway is most likely the settings of the group, which the cloud API
-replaces as a whole on every change of a group, the schedule included; that
-is an assumption. A state would set the mode, and with it a hold that is on
-would end: a schedule must not change the mode. The thermostat acknowledged
-the schedule command on its own. Whether it acts on the new schedule right
-away without a state, in the schedule mode, has not been tried.
+replaces as a whole on every change of a group, the schedule included: one
+held comfort 23.00 °C, the old vacation and frost protection 5.00 °C, while
+the thermostat had reported the manual mode minutes before. A state sets the
+mode, and with it a hold that is on ends: a schedule must not change the
+mode. Seen on the MWD5: with OJ's two commands a thermostat in the manual
+mode went to the schedule mode; with the schedule command of this gateway
+alone it kept the manual mode. In the schedule mode, the thermostat follows
+a new schedule right away: an event added for the current time set the
+temperature the thermostat heated to after it connected again.
 
 As for the WG4 series, the acknowledgement does not prove that the thermostat
 kept the schedule. Once the thermostat accepted the command, the gateway
@@ -594,7 +606,8 @@ closes the connection, and compares the active events of every day, with the
 flag for the next day, with the full upload of the next connection. It waits
 90 seconds for that upload: seen on two OWD5 thermostats, they connected
 again within 33 and 46 seconds after the gateway closed their connections,
-and the full upload follows the login right away.
+and the MWD5 of the capture within 10 to 51 seconds; the full upload follows
+the login right away.
 
 What a schedule has to be (`check_schedule()` in
 [`gateway/wd5.py`](../ojmicroline_thermostat/gateway/wd5.py)): seven days of
@@ -603,7 +616,8 @@ events are on quarters of an hour, in the order of their times (one on the
 next day after those of the day itself), and within the limits of the
 thermostat. These are the rules of the vendor's apps as the integration
 knows them. The apps also give every place a window of times, which the
-library does not check: whether the thermostat holds the windows itself is
+library does not check (in the Schlüter app, the fourth of four events is
+at 23:30 at the latest, and no event can be after midnight): whether the thermostat holds the windows itself is
 not known. What a place that is switched off holds is not checked.
 
 `WD5LocalAPI.set_schedule()` decides where a schedule goes as it does for a
@@ -637,10 +651,8 @@ tried.
 - Which fields of a state OJ's gateway always sends. Its logged commands
   differ: one for the manual mode had no vacation and no boost.
 - Which hostnames the thermostats of other brands connect to.
-- Whether an OWD5 has the schedule of the MWD5 in the capture, and whether a
-  thermostat takes a schedule command of this gateway, which only the
-  capture of OJ's gateway was compared with. Whether it then follows the new
-  schedule right away without a state, and whether a place outside the
-  windows of the app is refused.
+- Whether an OWD5 has the schedule of the MWD5 in the capture and takes a
+  schedule command of this gateway, as the MWD5 does. Whether a place
+  outside the windows of the app is refused.
 - Whether the cloud takes over a schedule that the thermostat uploads after
   the gateway set it, as it does not take over a mode.
