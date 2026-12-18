@@ -1204,7 +1204,7 @@ dev = [
     { name = "pytz", specifier = "==2026.6" },
     { name = "ruff", specifier = "==0.17.8" },
     { name = "trustme", specifier = "==1.2.1" },
-    { name = "types-pytz", specifier = "==2026.6.0.20261216" },
+    { name = "types-pytz", specifier = "==2026.6.0.20261217" },
     { name = "yamllint", specifier = "==1.38.0" },
 ]
 
@@ -1612,11 +1612,11 @@ wheels = [
 
 [[package]]
 name = "types-pytz"
-version = "2026.6.0.20261216"
+version = "2026.6.0.20261217"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c1/34/8df1ade9142c8449c6d20235f4f9efbd5561eba4cdb2aa09ef650cd9c0c4/types_pytz-2026.6.0.20261216.tar.gz", hash = "sha256:9e5866a8f5b4e0a4dca034368a5098c99c1aaaa68bc3e910929d9a06463b73ca", size = 11227, upload-time = "2026-12-16T12:57:21.567Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/ee/06e5f37e12e48f38479cc22a228b7e1af7563d83685005b850fc70f4101d/types_pytz-2026.6.0.20261217.tar.gz", hash = "sha256:09ae2f3948cc65f6d521847441df455e4eaaaa3fcb56b7c7e858a53f19c302f1", size = 11372, upload-time = "2026-12-17T07:52:36.223Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/1f/370c2b8d35f7a27b6738e20c06c19c545bb761ba19905d284b097a8520d8/types_pytz-2026.6.0.20261216-py3-none-any.whl", hash = "sha256:a5f0f267dd163e85a44cf66356a72e991242f4b4a1cad981431d185fb7eb6e14", size = 10160, upload-time = "2026-12-16T12:57:20.879Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/6b/db9304bd984f9da9368d700213afe91c704c7265af7f491048da6c7d7c22/types_pytz-2026.6.0.20261217-py3-none-any.whl", hash = "sha256:42a6e7e34a2a3ba4b2666307dd28ca128caade5a7aedf892365ca43a6dc717ca", size = 10163, upload-time = "2026-12-17T07:52:35.536Z" },
 ]
 
 [[package]]
