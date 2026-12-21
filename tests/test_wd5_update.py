@@ -205,3 +205,38 @@ async def test_update_regulation_mode_with_temp() -> None:
 
 def _fmt(date: datetime | None) -> str:
     return "None" if date is None else date.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+@pytest.mark.asyncio
+@freeze_time("2023-01-01 11:30:35")
+async def test_update_thermostat_body() -> None:
+    """Test the body that changes one thermostat instead of its group."""
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    api = WD5API(
+        api_key="v3ry-s3cr3t",
+        customer_id=42,
+        username="username",
+        password="password",
+    )
+
+    body = api.update_thermostat_body(
+        thermostat=thermostat,
+        regulation_mode=REGULATION_COMFORT,
+        temperature=2350,
+        duration=360,
+    )
+
+    assert body["APIKEY"] == "v3ry-s3cr3t"
+    assert body["ThermostatID"] == thermostat.serial_number
+    changes = body["SetThermostat"]
+    assert changes["SerialNumber"] == thermostat.serial_number
+    assert changes["ThermostatName"] == thermostat.name
+    assert changes["RegulationMode"] == REGULATION_COMFORT
+    assert changes["ComfortSetpoint"] == 2350
+    assert changes["ComfortEndTime"] == _fmt(datetime_now() + timedelta(minutes=360))
+    assert changes["VacationBeginDay"] == "2022-12-20T23:00:00"
+    # A thermostat is changed without its group's schedule and name.
+    assert "Schedule" not in changes
+    assert "GroupId" not in changes

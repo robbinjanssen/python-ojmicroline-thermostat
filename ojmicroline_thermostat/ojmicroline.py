@@ -35,6 +35,7 @@ from .exceptions import (
 
 if TYPE_CHECKING:
     from .models import Thermostat
+    from .wd5 import WD5API
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -537,6 +538,75 @@ class OJMicroline:
                 resource, regulation_mode, temperature, duration
             )
         )
+
+    def _wd5_api(self) -> WD5API:
+        """Return the WD5 API, for what only the WD5 series supports."""
+        # wd5 imports this module, so it cannot be imported at the top.
+        from .wd5 import WD5API  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+        if not isinstance(self.__api, WD5API):
+            msg = "This is only supported on WD5-series thermostats."
+            raise OJMicrolineError(msg)
+        return self.__api
+
+    async def set_thermostat_regulation_mode(
+        self,
+        resource: Thermostat,
+        regulation_mode: int,
+        temperature: int | None = None,
+        duration: int = COMFORT_DURATION,
+    ) -> bool:
+        """Set the regulation mode of one thermostat, leaving its group alone.
+
+        `set_regulation_mode()` changes every thermostat of the group; this
+        changes only the given one. WD5 series only.
+
+        Args:
+        ----
+            resource: The Thermostat model.
+            regulation_mode: The mode to set the thermostat to.
+            temperature: The temperature to set or None.
+            duration: The duration in minutes of the comfort mode.
+
+        Returns:
+        -------
+            True if it succeeded.
+
+        Raises:
+        ------
+            OJMicrolineError: The API refused the update, or the series does
+                not support it.
+
+        """
+        api = self._wd5_api()
+        return await self._with_session(
+            lambda: api.set_thermostat_regulation_mode(
+                resource, regulation_mode, temperature, duration
+            )
+        )
+
+    async def flash_thermostat(self, resource: Thermostat, seconds: int = 10) -> bool:
+        """Make a thermostat flash, to tell it apart from the others.
+
+        WD5 series only.
+
+        Args:
+        ----
+            resource: The Thermostat model.
+            seconds: How long it flashes.
+
+        Returns:
+        -------
+            True if it succeeded.
+
+        Raises:
+        ------
+            OJMicrolineError: The API refused the request, or the series does
+                not support it.
+
+        """
+        api = self._wd5_api()
+        return await self._with_session(lambda: api.flash_thermostat(resource, seconds))
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         """Subscribe to push notifications about thermostat changes.
