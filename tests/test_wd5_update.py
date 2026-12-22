@@ -266,3 +266,23 @@ def test_unchanged_dates_are_sent_as_received(time_zone: int) -> None:
             "ComfortEndTime",
         ):
             assert changes[key] == data[key]
+
+
+def test_missing_dates_are_sent_as_none() -> None:
+    """Test a thermostat without vacation dates sends none."""
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    thermostat.vacation_begin_time = None
+    api = WD5API(
+        api_key="v3ry-s3cr3t",
+        customer_id=42,
+        username="username",
+        password="password",
+    )
+
+    body = api.update_thermostat_body(
+        thermostat, REGULATION_MANUAL, 2000, COMFORT_DURATION
+    )
+
+    assert body["SetThermostat"]["VacationBeginDay"] is None
