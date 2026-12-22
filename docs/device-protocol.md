@@ -80,6 +80,14 @@ its network, because it only speaks once a minute. Seen on an OWD5: its
 heartbeats came 59.8 seconds apart, also in a minute in which it took in a
 command only after 9 seconds.
 
+When a thermostat connects again, its old connection is dead, and the
+gateway drops it at once. Closing it politely would wait up to 30 seconds
+for the thermostat to end TLS too, which a dead connection never does. Seen
+in issue 511 of the integration, on a UWG4 with firmware 1012P201 that
+connected again every minute: the old connections then ended 30 seconds
+after each new login, with a timeout that was logged as a connection that
+went quiet.
+
 ## Sequence numbers
 
 Each side numbers the messages it starts, and an acknowledgement repeats the
