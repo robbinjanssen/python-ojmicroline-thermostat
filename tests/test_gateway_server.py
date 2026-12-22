@@ -350,6 +350,30 @@ async def test_reconnect_replaces_the_old_connection(
     assert (SERIAL, {"Online": False}) not in events
 
 
+async def test_reconnect_ends_a_dead_connection_at_once(
+    gateway: WG4Gateway, connect: Callable[[], Any]
+) -> None:
+    """The old connection is not closed politely: nobody is left to answer.
+
+    Closing TLS waits up to 30 seconds for the other side to end it too, and
+    then ended in a timeout that was logged as a connection that went quiet.
+    """
+    first: FakeThermostat = await connect()
+    await first.login()
+    first.go_dead()
+    second: FakeThermostat = await connect()
+    await second.login()
+
+    await until(
+        lambda: (
+            f"The old connection of thermostat {SERIAL} ended: it connected again"
+            in "\n".join(gateway.history)
+        )
+    )
+    assert not any("went quiet" in line for line in gateway.history)
+    assert gateway.connected == {SERIAL}
+
+
 async def test_stop_disconnects_thermostats(
     gateway: WG4Gateway, events: Events, connect: Callable[[], Any]
 ) -> None:

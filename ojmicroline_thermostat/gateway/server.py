@@ -335,6 +335,8 @@ class _Link:
     # The connection to OJ's gateway, while the thermostat is relayed.
     upstream: asyncio.StreamWriter | None = None
     closed: bool = False
+    # The thermostat connected again, which makes this connection a dead one.
+    replaced: bool = False
     # What the thermostat still has to answer, in the order it was sent. The
     # thermostat answers in that order, which tells whose answer it is when
     # OJ's gateway and this one used the same number.
@@ -875,11 +877,9 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
                 await self._relay(reader, link, login, *upstream)
         except _HandshakeError:
             pass  # _secure() told why.
-        except TimeoutError:
-            self._event("Closing the connection of %s: it went quiet", who)
         except (asyncio.IncompleteReadError, OSError) as error:
-            # Either side hung up, or the network under it went away.
-            self._event("The connection of %s was closed: %r", who, error)
+            # TimeoutError is an OSError too.
+            self._ended(who, link, error)
         except ValueError as error:
             self._event(
                 "Closing the connection of %s after a malformed message: %s", who, error
@@ -891,6 +891,22 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             if link is not None:
                 self._disconnected(link)
             writer.close()
+
+    def _ended(
+        self,
+        who: str,
+        link: _LinkT | None,
+        error: asyncio.IncompleteReadError | OSError,
+    ) -> None:
+        """Tell how a connection ended."""
+        if link is not None and link.replaced:
+            self._event("The old connection of %s ended: it connected again", who)
+        elif isinstance(error, TimeoutError) and error.errno is None:
+            # The thermostat stayed silent; with an errno, the network timed out.
+            self._event("Closing the connection of %s: it went quiet", who)
+        else:
+            # Either side hung up, or the network under it went away.
+            self._event("The connection of %s was closed: %r", who, error)
 
     async def _read_login(self, reader: asyncio.StreamReader) -> tuple[str, bytes]:
         """Wait for the login of a thermostat; return its serial and the login."""
@@ -1391,7 +1407,10 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         self._links[link.serial] = link
         if previous is not None:
             # The thermostat connected again, so its old connection is dead.
-            self._close(previous)
+            # Closing TLS would wait for it to end TLS too, which it never
+            # does, so the connection is dropped at once.
+            previous.replaced = True
+            self._close(previous, abort=True)
         self._event(
             "Thermostat %s logged in; it is %s",
             link.serial,
@@ -1411,7 +1430,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             self._notify(self.on_state, link.serial, {"Online": False})
 
     @staticmethod
-    def _close(link: _Link) -> None:
+    def _close(link: _Link, *, abort: bool = False) -> None:
         link.closed = True
         error = ConnectionResetError("The thermostat disconnected")
         for sent in link.unanswered:
@@ -1420,7 +1439,10 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
                 # Nobody waits for it when the command was still being sent,
                 # which must not log an exception that was never retrieved.
                 sent.waiting.exception()
-        link.writer.close()
+        if abort:
+            link.writer.transport.abort()
+        else:
+            link.writer.close()
         if link.upstream is not None:
             link.upstream.close()
 

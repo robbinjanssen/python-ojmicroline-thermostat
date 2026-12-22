@@ -242,6 +242,17 @@ class FakeThermostat:
         await self.send(state_upload(schedule))
         return [*answers, await self.receive_frame(), await self.receive_frame()]
 
+    def go_dead(self) -> None:
+        """Stop reading, as a thermostat that lost its network does.
+
+        Nothing more comes from it either, not even the end of TLS that the
+        other side waits for when it closes the connection.
+        """
+        # The TCP connection under TLS: paused TLS would still end the
+        # connection when asked.
+        tls = self._writer.transport._ssl_protocol  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        tls._transport.pause_reading()  # pylint: disable=protected-access
+
     async def was_closed(self) -> bool:
         """Tell whether the other side hung up without sending anything more."""
         async with asyncio.timeout(2):
