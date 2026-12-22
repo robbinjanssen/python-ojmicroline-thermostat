@@ -67,9 +67,9 @@ async def test_update_regulation_mode_comfort() -> None:
     )
 
     # Assert rest is the same.
-    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T13:55:01"
-    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-20T23:00:00"
-    assert result["SetGroup"]["VacationEndDay"] == "2022-12-21T23:00:00"
+    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T14:55:01"
+    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-21T00:00:00"
+    assert result["SetGroup"]["VacationEndDay"] == "2022-12-22T00:00:00"
 
     # Assert the temperature is the same.
     assert result["SetGroup"]["ComfortSetpoint"] == 2000
@@ -113,9 +113,9 @@ async def test_update_regulation_mode_comfort_with_temp_and_duration() -> None:
     )
 
     # Assert rest is the same.
-    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T13:55:01"
-    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-20T23:00:00"
-    assert result["SetGroup"]["VacationEndDay"] == "2022-12-21T23:00:00"
+    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T14:55:01"
+    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-21T00:00:00"
+    assert result["SetGroup"]["VacationEndDay"] == "2022-12-22T00:00:00"
 
     # Assert the temperature is the same.
     assert result["SetGroup"]["ComfortSetpoint"] == 2350
@@ -156,9 +156,9 @@ async def test_update_regulation_mode_boost() -> None:
     )
 
     # Assert rest stayed the same.
-    assert result["SetGroup"]["ComfortEndTime"] == "2022-12-28T14:58:34"
-    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-20T23:00:00"
-    assert result["SetGroup"]["VacationEndDay"] == "2022-12-21T23:00:00"
+    assert result["SetGroup"]["ComfortEndTime"] == "2022-12-28T15:58:34"
+    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-21T00:00:00"
+    assert result["SetGroup"]["VacationEndDay"] == "2022-12-22T00:00:00"
 
 
 @pytest.mark.asyncio
@@ -194,10 +194,10 @@ async def test_update_regulation_mode_with_temp() -> None:
     )
 
     # Assert the dates are unchanged.
-    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T13:55:01"
-    assert result["SetGroup"]["ComfortEndTime"] == "2022-12-28T14:58:34"
-    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-20T23:00:00"
-    assert result["SetGroup"]["VacationEndDay"] == "2022-12-21T23:00:00"
+    assert result["SetGroup"]["BoostEndTime"] == "2023-01-02T14:55:01"
+    assert result["SetGroup"]["ComfortEndTime"] == "2022-12-28T15:58:34"
+    assert result["SetGroup"]["VacationBeginDay"] == "2022-12-21T00:00:00"
+    assert result["SetGroup"]["VacationEndDay"] == "2022-12-22T00:00:00"
 
     # Assert the temperature is updated.
     assert result["SetGroup"]["ManualModeSetpoint"] == 3000
@@ -236,7 +236,33 @@ async def test_update_thermostat_body() -> None:
     assert changes["RegulationMode"] == REGULATION_COMFORT
     assert changes["ComfortSetpoint"] == 2350
     assert changes["ComfortEndTime"] == _fmt(datetime_now() + timedelta(minutes=360))
-    assert changes["VacationBeginDay"] == "2022-12-20T23:00:00"
+    assert changes["VacationBeginDay"] == "2022-12-21T00:00:00"
     # A thermostat is changed without its group's schedule and name.
     assert "Schedule" not in changes
     assert "GroupId" not in changes
+
+
+@pytest.mark.parametrize("time_zone", [-18000, 0, 3600, 7200])
+def test_unchanged_dates_are_sent_as_received(time_zone: int) -> None:
+    """Test a mode change sends the dates back as the API sent them."""
+    data = json.loads(load_fixtures("wd5_thermostat.json")) | {"TimeZone": time_zone}
+    thermostat = Thermostat.from_wd5_json(data)
+    api = WD5API(
+        api_key="v3ry-s3cr3t",
+        customer_id=42,
+        username="username",
+        password="password",
+    )
+    arguments = (thermostat, REGULATION_MANUAL, 2000, COMFORT_DURATION)
+
+    for changes in (
+        api.update_regulation_mode_body(*arguments)["SetGroup"],
+        api.update_thermostat_body(*arguments)["SetThermostat"],
+    ):
+        for key in (
+            "VacationBeginDay",
+            "VacationEndDay",
+            "BoostEndTime",
+            "ComfortEndTime",
+        ):
+            assert changes[key] == data[key]
