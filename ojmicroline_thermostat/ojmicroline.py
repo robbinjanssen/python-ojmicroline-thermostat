@@ -561,6 +561,11 @@ class OJMicroline:
         `set_regulation_mode()` changes every thermostat of the group; this
         changes only the given one. WD5 series only.
 
+        The cloud keeps a mode per group, so the next change of the group
+        (`set_regulation_mode()`, or the app) sets this thermostat again. The
+        request also sends the name and vacation of the thermostat, so pass
+        one that was just read.
+
         Args:
         ----
             resource: The Thermostat model.

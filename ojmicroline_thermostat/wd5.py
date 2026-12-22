@@ -175,6 +175,11 @@ class WD5API(SessionOJMicrolineAPI):
         Unlike `set_regulation_mode()`, which changes every thermostat of the
         group, this changes only the given thermostat.
 
+        The cloud keeps a mode per group, so the next change of the group
+        (`set_regulation_mode()`, or the app) sets this thermostat again. The
+        request also sends the name and vacation of the thermostat, so pass
+        one that was just read.
+
         Args:
         ----
             thermostat: The thermostat to change.

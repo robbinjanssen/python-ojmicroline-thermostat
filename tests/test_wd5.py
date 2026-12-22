@@ -11,6 +11,7 @@ from aresponses import Response, ResponsesMockServer
 
 from ojmicroline_thermostat import (
     WD5API,
+    WG4API,
     OJMicroline,
     OJMicrolineAuthError,
     OJMicrolineError,
@@ -456,8 +457,6 @@ async def test_set_thermostat_regulation_mode_refused(
 @pytest.mark.asyncio
 async def test_flash_thermostat_other_series() -> None:
     """Test that flashing is refused for a series that does not support it."""
-    from ojmicroline_thermostat import WG4API  # noqa: PLC0415
-
     thermostat = Thermostat.from_wd5_json(
         json.loads(load_fixtures("wd5_thermostat.json"))
     )
