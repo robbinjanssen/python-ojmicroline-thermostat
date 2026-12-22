@@ -8,14 +8,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from aiohttp import hdrs
+
 from .const import (
+    COMFORT_DURATION,
     REGULATION_BOOST,
     REGULATION_COMFORT,
     REGULATION_MANUAL,
     REGULATION_SCHEDULE,
     WD5_DATETIME_FORMAT,
 )
-from .exceptions import OJMicrolineResultsError
+from .exceptions import OJMicrolineError, OJMicrolineResultsError
 from .models import Thermostat
 from .ojmicroline import SessionOJMicrolineAPI
 
@@ -107,26 +110,7 @@ class WD5API(SessionOJMicrolineAPI):
         temperature: int | None,
         duration: int,
     ) -> dict[str, Any]:
-        if regulation_mode == REGULATION_COMFORT:
-            comfort_end_time = (
-                datetime.now(tz=UTC) + timedelta(minutes=duration)
-            ).astimezone()
-            comfort_temperature = temperature or thermostat.comfort_temperature
-        else:
-            comfort_end_time = thermostat.comfort_end_time
-            comfort_temperature = thermostat.comfort_temperature
-
-        if regulation_mode == REGULATION_BOOST:
-            boost_end_time: datetime | None = (
-                datetime.now(tz=UTC) + timedelta(hours=1)
-            ).astimezone()
-        else:
-            boost_end_time = thermostat.boost_end_time
-
-        if regulation_mode == REGULATION_MANUAL:
-            manual_temperature = temperature or thermostat.manual_temperature
-        else:
-            manual_temperature = thermostat.manual_temperature
+        mode = _mode_fields(thermostat, regulation_mode, temperature, duration)
 
         return {
             "APIKEY": self.api_key,
@@ -134,14 +118,10 @@ class WD5API(SessionOJMicrolineAPI):
                 "ExcludeVacationData": False,
                 "GroupId": thermostat.zone_id,
                 "GroupName": thermostat.zone_name,
-                "BoostEndTime": _fmt(boost_end_time),
-                "ComfortEndTime": _fmt(comfort_end_time),
-                "ComfortSetpoint": comfort_temperature,
+                **mode,
                 "LastPrimaryModeIsAuto": (
                     thermostat.regulation_mode == REGULATION_SCHEDULE
                 ),
-                "ManualModeSetpoint": manual_temperature,
-                "RegulationMode": regulation_mode,
                 "Schedule": thermostat.schedule,
                 "VacationEnabled": thermostat.vacation_mode,
                 "VacationBeginDay": _fmt(thermostat.vacation_begin_time),
@@ -155,6 +135,154 @@ class WD5API(SessionOJMicrolineAPI):
         # don't have a WD5-series thermostat to test with so I am preserving
         # the exact semantics of older code.
         return bool(data["ErrorCode"] != 1)
+
+    update_thermostat_path: str = "api/Thermostat/UpdateThermostat"
+
+    def update_thermostat_body(
+        self,
+        thermostat: Thermostat,
+        regulation_mode: int,
+        temperature: int | None,
+        duration: int,
+    ) -> dict[str, Any]:
+        """Compute the body that changes one thermostat, not its group.
+
+        The apps send this when a single thermostat of a group is changed:
+        the same fields as for a group, without the schedule.
+        """
+        return {
+            "APIKEY": self.api_key,
+            "ThermostatID": thermostat.serial_number,
+            "SetThermostat": {
+                "SerialNumber": thermostat.serial_number,
+                "ThermostatName": thermostat.name,
+                **_mode_fields(thermostat, regulation_mode, temperature, duration),
+                "VacationEnabled": thermostat.vacation_mode,
+                "VacationBeginDay": _fmt(thermostat.vacation_begin_time),
+                "VacationEndDay": _fmt(thermostat.vacation_end_time),
+            },
+        }
+
+    async def set_thermostat_regulation_mode(
+        self,
+        thermostat: Thermostat,
+        regulation_mode: int,
+        temperature: int | None = None,
+        duration: int = COMFORT_DURATION,
+    ) -> bool:
+        """Set the regulation mode of one thermostat, leaving its group alone.
+
+        Unlike `set_regulation_mode()`, which changes every thermostat of the
+        group, this changes only the given thermostat.
+
+        The cloud keeps a mode per group, so the next change of the group
+        (`set_regulation_mode()`, or the app) sets this thermostat again. The
+        request also sends the name and vacation of the thermostat, so pass
+        one that was just read.
+
+        Args:
+        ----
+            thermostat: The thermostat to change.
+            regulation_mode: The mode to set the thermostat to.
+            temperature: The temperature to set or None.
+            duration: The duration in minutes of the comfort mode.
+
+        Returns:
+        -------
+            True if it succeeded.
+
+        Raises:
+        ------
+            OJMicrolineError: The API refused the update.
+
+        """
+        data = await self.request(
+            self.update_thermostat_path,
+            method=hdrs.METH_POST,
+            params={"sessionid": self._session_id},
+            body=self.update_thermostat_body(
+                thermostat, regulation_mode, temperature, duration
+            ),
+        )
+        if data["ErrorCode"] == 1:
+            msg = "Unable to set preset mode of the thermostat."
+            raise OJMicrolineError(msg)
+        return True
+
+    flash_thermostat_path: str = "api/Thermostat/FlashThermostat"
+
+    async def flash_thermostat(self, thermostat: Thermostat, seconds: int = 10) -> bool:
+        """Make a thermostat flash, so it can be told apart from the others.
+
+        The apps send this from the information screen of a thermostat, with
+        ten seconds.
+
+        Args:
+        ----
+            thermostat: The thermostat that has to flash.
+            seconds: How long it flashes.
+
+        Returns:
+        -------
+            True if it succeeded.
+
+        Raises:
+        ------
+            OJMicrolineError: The API refused the request.
+
+        """
+        data = await self.request(
+            self.flash_thermostat_path,
+            method=hdrs.METH_POST,
+            params={"sessionid": self._session_id},
+            body={
+                "APIKEY": self.api_key,
+                "CustomerId": self.customer_id,
+                "ThermostatID": thermostat.serial_number,
+                "SecondFlash": seconds,
+            },
+        )
+        if data["ErrorCode"] == 1:
+            msg = "Unable to make the thermostat flash."
+            raise OJMicrolineError(msg)
+        return True
+
+
+def _mode_fields(
+    thermostat: Thermostat,
+    regulation_mode: int,
+    temperature: int | None,
+    duration: int,
+) -> dict[str, Any]:
+    """Return the fields of a group or thermostat that a mode change sets."""
+    if regulation_mode == REGULATION_COMFORT:
+        comfort_end_time = (
+            datetime.now(tz=UTC) + timedelta(minutes=duration)
+        ).astimezone()
+        comfort_temperature = temperature or thermostat.comfort_temperature
+    else:
+        comfort_end_time = thermostat.comfort_end_time
+        comfort_temperature = thermostat.comfort_temperature
+
+    if regulation_mode == REGULATION_BOOST:
+        boost_end_time: datetime | None = (
+            datetime.now(tz=UTC) + timedelta(hours=1)
+        ).astimezone()
+    else:
+        boost_end_time = thermostat.boost_end_time
+
+    if regulation_mode == REGULATION_MANUAL:
+        manual_temperature = temperature or thermostat.manual_temperature
+    else:
+        manual_temperature = thermostat.manual_temperature
+
+    return {
+        "BoostEndTime": _fmt(boost_end_time),
+        "ComfortEndTime": _fmt(comfort_end_time),
+        "ComfortSetpoint": comfort_temperature,
+        "ManualModeSetpoint": manual_temperature,
+        "RegulationMode": regulation_mode,
+    }
 
 
 def _fmt(d: datetime | None) -> Any:

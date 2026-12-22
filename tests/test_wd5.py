@@ -11,6 +11,7 @@ from aresponses import Response, ResponsesMockServer
 
 from ojmicroline_thermostat import (
     WD5API,
+    WG4API,
     OJMicroline,
     OJMicrolineAuthError,
     OJMicrolineError,
@@ -358,3 +359,108 @@ async def test_notifications_unsupported() -> None:
     assert api.supports_notifications is False
     with pytest.raises(OJMicrolineError):
         await api.get_notifications()
+
+
+async def _login_and_expect(
+    aresponses: ResponsesMockServer, path: str, error_code: int
+) -> None:
+    """Answer a login and one call on the given path."""
+    aresponses.add(
+        "ojmicroline.test.host",
+        "/api/UserProfile/SignIn",
+        "POST",
+        Response(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            text=json.dumps({"SessionId": "f00br4", "ErrorCode": 0}),
+        ),
+    )
+    aresponses.add(
+        "ojmicroline.test.host",
+        path,
+        "POST",
+        Response(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            text=json.dumps({"ErrorCode": error_code}),
+        ),
+    )
+
+
+def _wd5_api() -> WD5API:
+    return WD5API(
+        host="ojmicroline.test.host",
+        api_key="ap1-k3y-v3ry-s3cret",
+        customer_id=1337,
+        username="py",
+        password="test",
+    )
+
+
+@pytest.mark.asyncio
+async def test_flash_thermostat(aresponses: ResponsesMockServer) -> None:
+    """Test that a thermostat can be made to flash."""
+    await _login_and_expect(aresponses, "/api/Thermostat/FlashThermostat", 0)
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    async with aiohttp.ClientSession() as session:
+        client = OJMicroline(api=_wd5_api(), session=session)
+        assert await client.flash_thermostat(thermostat, 5) is True
+
+
+@pytest.mark.asyncio
+async def test_flash_thermostat_refused(aresponses: ResponsesMockServer) -> None:
+    """Test that a refused flash raises an error."""
+    await _login_and_expect(aresponses, "/api/Thermostat/FlashThermostat", 1)
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    async with aiohttp.ClientSession() as session:
+        client = OJMicroline(api=_wd5_api(), session=session)
+        with pytest.raises(OJMicrolineError):
+            await client.flash_thermostat(thermostat)
+
+
+@pytest.mark.asyncio
+async def test_set_thermostat_regulation_mode(
+    aresponses: ResponsesMockServer,
+) -> None:
+    """Test that one thermostat can be set without its group."""
+    await _login_and_expect(aresponses, "/api/Thermostat/UpdateThermostat", 0)
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    async with aiohttp.ClientSession() as session:
+        client = OJMicroline(api=_wd5_api(), session=session)
+        assert (
+            await client.set_thermostat_regulation_mode(thermostat, REGULATION_MANUAL)
+            is True
+        )
+
+
+@pytest.mark.asyncio
+async def test_set_thermostat_regulation_mode_refused(
+    aresponses: ResponsesMockServer,
+) -> None:
+    """Test that a refused update of one thermostat raises an error."""
+    await _login_and_expect(aresponses, "/api/Thermostat/UpdateThermostat", 1)
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    async with aiohttp.ClientSession() as session:
+        client = OJMicroline(api=_wd5_api(), session=session)
+        with pytest.raises(OJMicrolineError):
+            await client.set_thermostat_regulation_mode(thermostat, REGULATION_MANUAL)
+
+
+@pytest.mark.asyncio
+async def test_flash_thermostat_other_series() -> None:
+    """Test that flashing is refused for a series that does not support it."""
+    thermostat = Thermostat.from_wd5_json(
+        json.loads(load_fixtures("wd5_thermostat.json"))
+    )
+    async with aiohttp.ClientSession() as session:
+        client = OJMicroline(api=WG4API(username="u", password="p"), session=session)
+        with pytest.raises(OJMicrolineError):
+            await client.flash_thermostat(thermostat)
