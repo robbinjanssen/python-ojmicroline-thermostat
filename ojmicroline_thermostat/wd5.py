@@ -124,8 +124,8 @@ class WD5API(SessionOJMicrolineAPI):
                 ),
                 "Schedule": thermostat.schedule,
                 "VacationEnabled": thermostat.vacation_mode,
-                "VacationBeginDay": _fmt(thermostat.vacation_begin_time),
-                "VacationEndDay": _fmt(thermostat.vacation_end_time),
+                "VacationBeginDay": _fmt_received(thermostat.vacation_begin_time),
+                "VacationEndDay": _fmt_received(thermostat.vacation_end_time),
                 "VacationTemperature": thermostat.vacation_temperature,
             },
         }
@@ -158,8 +158,8 @@ class WD5API(SessionOJMicrolineAPI):
                 "ThermostatName": thermostat.name,
                 **_mode_fields(thermostat, regulation_mode, temperature, duration),
                 "VacationEnabled": thermostat.vacation_mode,
-                "VacationBeginDay": _fmt(thermostat.vacation_begin_time),
-                "VacationEndDay": _fmt(thermostat.vacation_end_time),
+                "VacationBeginDay": _fmt_received(thermostat.vacation_begin_time),
+                "VacationEndDay": _fmt_received(thermostat.vacation_end_time),
             },
         }
 
@@ -256,20 +256,18 @@ def _mode_fields(
 ) -> dict[str, Any]:
     """Return the fields of a group or thermostat that a mode change sets."""
     if regulation_mode == REGULATION_COMFORT:
-        comfort_end_time = (
-            datetime.now(tz=UTC) + timedelta(minutes=duration)
-        ).astimezone()
+        comfort_end_time = _fmt(
+            (datetime.now(tz=UTC) + timedelta(minutes=duration)).astimezone()
+        )
         comfort_temperature = temperature or thermostat.comfort_temperature
     else:
-        comfort_end_time = thermostat.comfort_end_time
+        comfort_end_time = _fmt_received(thermostat.comfort_end_time)
         comfort_temperature = thermostat.comfort_temperature
 
     if regulation_mode == REGULATION_BOOST:
-        boost_end_time: datetime | None = (
-            datetime.now(tz=UTC) + timedelta(hours=1)
-        ).astimezone()
+        boost_end_time = _fmt((datetime.now(tz=UTC) + timedelta(hours=1)).astimezone())
     else:
-        boost_end_time = thermostat.boost_end_time
+        boost_end_time = _fmt_received(thermostat.boost_end_time)
 
     if regulation_mode == REGULATION_MANUAL:
         manual_temperature = temperature or thermostat.manual_temperature
@@ -277,8 +275,8 @@ def _mode_fields(
         manual_temperature = thermostat.manual_temperature
 
     return {
-        "BoostEndTime": _fmt(boost_end_time),
-        "ComfortEndTime": _fmt(comfort_end_time),
+        "BoostEndTime": boost_end_time,
+        "ComfortEndTime": comfort_end_time,
         "ComfortSetpoint": comfort_temperature,
         "ManualModeSetpoint": manual_temperature,
         "RegulationMode": regulation_mode,
@@ -287,3 +285,16 @@ def _mode_fields(
 
 def _fmt(d: datetime | None) -> Any:
     return None if d is None else d.strftime(WD5_DATETIME_FORMAT)
+
+
+def _fmt_received(d: datetime | None) -> Any:
+    """Format a date of a `Thermostat` as the API sent it.
+
+    `parse_wd5_date()` moves the wall clock time of the API by the size of the
+    UTC offset, so formatting the parsed value as it is would send another time
+    back, and for a vacation at midnight another day.
+    """
+    if d is None:
+        return None
+    offset = d.utcoffset()
+    return _fmt(d if offset is None else d + abs(offset))
