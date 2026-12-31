@@ -509,7 +509,7 @@ def test_invalidate_session() -> None:
 async def test_login_uses_shared_session(aresponses: ResponsesMockServer) -> None:
     """Test logging in posts a form through the session passed to OJMicroline."""
 
-    async def token_handler(request: web.Request) -> Response:
+    async def token_handler(request: web.BaseRequest) -> Response:
         assert request.content_type == "application/x-www-form-urlencoded"
         form = await request.post()
         assert form["grant_type"] == "password"
@@ -559,7 +559,7 @@ async def test_login_uses_refresh_token(aresponses: ResponsesMockServer) -> None
     """Test an expiring access token is renewed with the refresh token."""
     grants: list[dict[str, str]] = []
 
-    async def token_handler(request: web.Request) -> Response:
+    async def token_handler(request: web.BaseRequest) -> Response:
         form = await request.post()
         grants.append({key: str(value) for key, value in form.items()})
         return Response(
@@ -585,7 +585,7 @@ async def test_login_falls_back_to_password(aresponses: ResponsesMockServer) -> 
     """Test a rejected refresh token falls back to the password grant."""
     grants: list[str] = []
 
-    async def token_handler(request: web.Request) -> Response:
+    async def token_handler(request: web.BaseRequest) -> Response:
         grant = (await request.post())["grant_type"]
         grants.append(str(grant))
         if grant == "refresh_token":
@@ -614,7 +614,7 @@ async def test_login_without_refresh_token_uses_password(
     """Test the password grant is used when there is no refresh token."""
     grants: list[str] = []
 
-    async def token_handler(request: web.Request) -> Response:
+    async def token_handler(request: web.BaseRequest) -> Response:
         grants.append(str((await request.post())["grant_type"]))
         return Response(
             status=200,

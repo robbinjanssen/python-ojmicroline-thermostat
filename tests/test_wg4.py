@@ -277,7 +277,7 @@ async def test_get_energy_usage(
 ) -> None:
     """Test that the usage of today and the six previous days is returned."""
 
-    def handler(request: web.Request) -> web.Response:
+    def handler(request: web.BaseRequest) -> web.Response:
         assert request.query["sessionid"] == "f00b4r"
         assert request.query["serialnumber"] == "42424242"
         assert request.query["view"] == "week"
@@ -501,7 +501,7 @@ async def test_set_energy_price(aresponses: ResponsesMockServer) -> None:
     """Test the energy price is sent as a string with two decimals."""
     requests: list[tuple[dict[str, str], Any]] = []
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.BaseRequest) -> web.Response:
         requests.append((dict(request.query), await request.json()))
         return aresponses.Response(
             status=200,
