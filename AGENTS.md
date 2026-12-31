@@ -248,4 +248,4 @@ work on a branch.
   (`uv version`), builds the package and publishes it to PyPI. The version in
   `pyproject.toml` stays `0.0.0`.
 - Renovate keeps dependencies up to date and automerges minor and patch
-  updates.
+  updates, and major updates of the development tools.
