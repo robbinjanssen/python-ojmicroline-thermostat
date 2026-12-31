@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import aiohttp
 import pytest
+from aiohttp import web
 from aresponses import Response, ResponsesMockServer
 
 from ojmicroline_thermostat import (
@@ -60,7 +61,7 @@ async def test_timeout(
 ) -> None:
     """Test request timeout."""
 
-    async def response_handler(_: aiohttp.ClientResponse) -> None:
+    async def response_handler(_: web.BaseRequest) -> None:
         # Faking a timeout by sleeping
         await asyncio.sleep(0.2)
 
