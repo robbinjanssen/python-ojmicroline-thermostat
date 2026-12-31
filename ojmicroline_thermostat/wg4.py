@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -12,6 +13,8 @@ from .const import REGULATION_COMFORT, REGULATION_MANUAL
 from .exceptions import OJMicrolineError, OJMicrolineResultsError
 from .models import Thermostat
 from .ojmicroline import SessionOJMicrolineAPI
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -62,6 +65,11 @@ class WG4API(SessionOJMicrolineAPI):
         return [Thermostat.from_wg4_json(item) for item in self.thermostat_items(data)]
 
     def thermostat_items(self, data: Any) -> list[dict[str, Any]]:  # noqa: D102
+        # Only numbers: the answer itself tells about the owner.
+        _LOGGER.debug(
+            "The API answered with thermostats per group: %s",
+            [len(group["Thermostats"]) for group in data["Groups"]],
+        )
         return [
             item
             for group in data["Groups"]

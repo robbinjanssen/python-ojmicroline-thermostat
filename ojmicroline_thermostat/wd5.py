@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,6 +22,8 @@ from .const import (
 from .exceptions import OJMicrolineError, OJMicrolineResultsError
 from .models import Thermostat
 from .ojmicroline import SessionOJMicrolineAPI
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -79,6 +82,12 @@ class WD5API(SessionOJMicrolineAPI):
             # The answer stays out of the error, which ends up in logs.
             msg = "Unable to get thermostats via API."
             raise OJMicrolineResultsError(msg)
+        # Only numbers: the answer itself tells about the owner.
+        _LOGGER.debug(
+            "The API answered with error code %s and thermostats per group: %s",
+            data["ErrorCode"],
+            [len(group["Thermostats"]) for group in data["GroupContents"]],
+        )
         return [
             item
             for group in data["GroupContents"]

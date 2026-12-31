@@ -464,3 +464,25 @@ async def test_flash_thermostat_other_series() -> None:
         client = OJMicroline(api=WG4API(username="u", password="p"), session=session)
         with pytest.raises(OJMicrolineError):
             await client.flash_thermostat(thermostat)
+
+
+def test_wd5_logs_how_many_thermostats(caplog: pytest.LogCaptureFixture) -> None:
+    """The debug log tells what an account without thermostats answered.
+
+    Only in numbers, because the answer holds personal details.
+    """
+    api = WD5API(
+        api_key="key", customer_id=1, username="owner@example.com", password="secret"
+    )
+    data = {
+        "ErrorCode": 0,
+        "GroupContents": [
+            {"GroupName": "Private", "Thermostats": [{}, {}]},
+            {"GroupName": "Empty", "Thermostats": []},
+        ],
+    }
+    with caplog.at_level("DEBUG", logger="ojmicroline_thermostat"):
+        assert api.thermostat_items(data) == []
+
+    assert "error code 0 and thermostats per group: [2, 0]" in caplog.text
+    assert "Private" not in caplog.text

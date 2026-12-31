@@ -551,3 +551,22 @@ async def test_set_energy_price_failed(aresponses: ResponsesMockServer) -> None:
 
         with pytest.raises(OJMicrolineError):
             await api.set_energy_price(thermostat, 0.25)
+
+
+def test_wg4_logs_how_many_thermostats(caplog: pytest.LogCaptureFixture) -> None:
+    """The debug log tells what an account without thermostats answered.
+
+    Only in numbers, because the answer holds personal details.
+    """
+    api = WG4API("owner@example.com", "secret")
+    data = {
+        "Groups": [
+            {"GroupName": "Private", "Thermostats": [{}, {}]},
+            {"GroupName": "Empty", "Thermostats": []},
+        ],
+    }
+    with caplog.at_level("DEBUG", logger="ojmicroline_thermostat"):
+        assert api.thermostat_items(data) == []
+
+    assert "thermostats per group: [2, 0]" in caplog.text
+    assert "Private" not in caplog.text
