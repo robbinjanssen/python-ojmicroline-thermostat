@@ -56,6 +56,15 @@ LOGIN_TIMEOUT = 30.0
 # if the connection looks open: nothing else tells, as the thermostat is
 # silent in between.
 IDLE_TIMEOUT = 100.0
+# A firewall between the gateway and a thermostat can forget a connection that
+# is silent between two heartbeats, and then drops what the thermostat sends.
+# A TCP keepalive after this many silent seconds, which the thermostat's side
+# answers, keeps it known. Seen: heartbeats got lost after 39 seconds.
+_KEEPALIVE_INTERVAL = 15
+# How many keepalives may stay unanswered. Together they have to take longer
+# than IDLE_TIMEOUT, so a thermostat whose Wi-Fi takes nothing in for a while
+# keeps its connection.
+_KEEPALIVE_COUNT = 8
 # How long a thermostat gets to acknowledge a command. The Wi-Fi module of a
 # thermostat was seen to take nothing in for up to about 30 seconds while it
 # saves power, so a command can take that long to arrive.
@@ -283,6 +292,28 @@ def tcp_state(writer: asyncio.StreamWriter) -> str:
         f"{info[8] / 1_000_000:.1f} s, round trip {info[23] / 1000:.0f} ms, "
         f"segment size {info[10]}"
     )
+
+
+def keep_alive(writer: asyncio.StreamWriter) -> None:
+    """Send TCP keepalives on a connection while it is silent.
+
+    Without them the connection works too, so a system that lacks an option,
+    or refuses it, is no error.
+    """
+    connection = writer.get_extra_info("socket")
+    if connection is None:
+        return
+    with contextlib.suppress(OSError):
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (
+            ("TCP_KEEPIDLE", _KEEPALIVE_INTERVAL),
+            # What macOS calls TCP_KEEPIDLE.
+            ("TCP_KEEPALIVE", _KEEPALIVE_INTERVAL),
+            ("TCP_KEEPINTVL", _KEEPALIVE_INTERVAL),
+            ("TCP_KEEPCNT", _KEEPALIVE_COUNT),
+        ):
+            if (option := getattr(socket, name, None)) is not None:
+                connection.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
 class _HandshakeError(Exception):
@@ -847,6 +878,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         # Nothing may be read before TLS has started, or the start of the
         # handshake would be taken for a message.
         cast("asyncio.Transport", writer.transport).pause_reading()
+        keep_alive(writer)
         self._track(asyncio.create_task(self._handle(reader, writer)))
 
     def _track(self, task: asyncio.Task[None]) -> None:

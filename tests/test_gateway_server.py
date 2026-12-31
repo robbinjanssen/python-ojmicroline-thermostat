@@ -39,7 +39,7 @@ from ojmicroline_thermostat.gateway.protobuf import (
     encode_frame,
     encode_varint,
 )
-from ojmicroline_thermostat.gateway.server import read_frame, tcp_state
+from ojmicroline_thermostat.gateway.server import keep_alive, read_frame, tcp_state
 
 from .gateway_fakes import (
     PROFILE,
@@ -781,6 +781,53 @@ def test_tcp_state_is_only_read_on_linux(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delattr(socket, "TCP_INFO")
     assert tcp_state(writer) == ""
     writer.get_extra_info.return_value.getsockopt.assert_not_called()
+
+
+async def test_connection_is_kept_alive(
+    gateway: WG4Gateway,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection of a thermostat sends keepalives while it is silent."""
+    writers: list[asyncio.StreamWriter] = []
+
+    def spy(writer: asyncio.StreamWriter) -> None:
+        keep_alive(writer)
+        writers.append(writer)
+
+    monkeypatch.setattr(gateway_server, "keep_alive", spy)
+    await _connected(connect)
+    assert gateway.connected == {SERIAL}
+
+    assert len(writers) == 1
+    connection = writers[0].get_extra_info("socket")
+    assert connection.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    # macOS has another name for the time before the first one.
+    names = ("TCP_KEEPIDLE", "TCP_KEEPALIVE")
+    idle = next(getattr(socket, name) for name in names if hasattr(socket, name))
+    assert connection.getsockopt(socket.IPPROTO_TCP, idle) == 15
+    interval = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL)
+    count = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT)
+    assert interval == 15
+    # A thermostat that takes nothing in for a while is not cut off by them.
+    assert interval * count > gateway_server.IDLE_TIMEOUT
+
+
+def test_keep_alive_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A system without the options, or that refuses them, is no error."""
+    keep_alive(_tcp_writer(None))
+
+    writer = _tcp_writer(b"")
+    connection = writer.get_extra_info.return_value
+    for name in ("TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL", "TCP_KEEPCNT"):
+        monkeypatch.delattr(socket, name, raising=False)
+    keep_alive(writer)
+    connection.setsockopt.assert_called_once_with(
+        socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1
+    )
+
+    connection.setsockopt.side_effect = OSError("not supported")
+    keep_alive(writer)
 
 
 async def test_set_mode_refused(
