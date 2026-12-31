@@ -88,6 +88,16 @@ connected again every minute: the old connections then ended 30 seconds
 after each new login, with a timeout that was logged as a connection that
 went quiet.
 
+The thermostat is silent between two heartbeats, and a firewall between it
+and the gateway can forget the connection in that time. Seen in issue 511 of
+the integration, on the same UWG4: of the heartbeats it sent, only those
+within 38 seconds after the login arrived. From about 39 seconds on they were
+lost, all four attempts, after which the thermostat connected again. What the
+gateway sent still arrived. The likely cause is a firewall that sees only one
+direction of the connection; that is not confirmed. The gateway therefore
+sends a TCP keepalive after every 15 silent seconds. That this keeps such a
+connection open was not yet tried.
+
 ## Sequence numbers
 
 Each side numbers the messages it starts, and an acknowledgement repeats the
