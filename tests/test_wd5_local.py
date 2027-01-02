@@ -185,6 +185,25 @@ async def test_relayed_thermostat_that_left_is_the_clouds(
     assert api.can_set(SERIAL, REGULATION_FROST_PROTECTION)
 
 
+async def test_reconnecting_thermostat_keeps_what_it_reported(
+    api: WD5LocalAPI, gateway: WD5Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cloud may call a thermostat offline that the gateway hung up on.
+
+    Its commands go through the cloud until it is back.
+    """
+    _report(gateway, SERIAL, Online=True, RoomTemperature=1934)
+    gateway._links.pop(SERIAL)  # pylint: disable=protected-access
+    assert (await _thermostat(api)).temperature_room != 1934
+    api._snapshot[SERIAL]["Online"] = False  # pylint: disable=protected-access
+
+    monkeypatch.setattr(gateway, "is_reconnecting", lambda serial: serial == SERIAL)
+    thermostat = await _thermostat_again(api, SERIAL)
+    assert thermostat.online is True
+    assert thermostat.temperature_room == 1934
+    assert api.cloud_reaches(SERIAL)
+
+
 async def _thermostat_again(api: WD5LocalAPI, serial: str) -> Thermostat:
     """Return a thermostat from the snapshot, after the first notification."""
     # pylint: disable-next=protected-access

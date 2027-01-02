@@ -426,15 +426,42 @@ async def test_relay_passes_on_what_it_does_not_understand(
 
 
 async def test_relay_ends_when_ojs_gateway_hangs_up(
-    gateway: WG4Gateway, cloud: FakeCloud, events: Events, connect: Callable[[], Any]
+    gateway: WG4Gateway,
+    cloud: FakeCloud,
+    events: Events,
+    connect: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without OJ's gateway the thermostat is disconnected, to connect again."""
+    """Without OJ's gateway the thermostat is disconnected, to connect again.
+
+    It is only offline when it does not do that in time.
+    """
+    monkeypatch.setattr(gateway_server, "RECONNECT_TIMEOUT", 0.1)
     thermostat: FakeThermostat = await connect()
     await thermostat.login()
     await cloud.hang_up()
 
     assert await thermostat.was_closed()
     await until(lambda: not gateway.connected)
+    assert gateway.is_reconnecting(SERIAL)
+    assert (SERIAL, {"Online": False}) not in events
+
+    await until(lambda: not gateway.is_reconnecting(SERIAL))
+    assert events[-1] == (SERIAL, {"Online": False})
+
+
+async def test_stop_while_a_thermostat_reconnects(
+    gateway: WG4Gateway, cloud: FakeCloud, events: Events, connect: Callable[[], Any]
+) -> None:
+    """A gateway that stops does not wait for a thermostat to come back."""
+    thermostat: FakeThermostat = await connect()
+    await thermostat.login()
+    await cloud.hang_up()
+    await until(lambda: gateway.is_reconnecting(SERIAL))
+
+    await gateway.stop()
+
+    assert not gateway.is_reconnecting(SERIAL)
     assert events[-1] == (SERIAL, {"Online": False})
 
 
@@ -919,9 +946,10 @@ async def test_network_error_is_a_closed_connection(
     assert "was closed: OSError(101, 'Network is unreachable')" in gateway.history[-1]
 
 
-async def test_thermostat_is_relayed_again_when_ojs_gateway_is_back(
+async def test_thermostat_is_relayed_again_when_ojs_gateway_is_back(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-arguments
     gateway: WG4Gateway,
     cloud: FakeCloud,
+    events: Events,
     statuses: list[UpstreamStatus],
     connect: Callable[[], Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -943,10 +971,21 @@ async def test_thermostat_is_relayed_again_when_ojs_gateway_is_back(
     # The gateway hangs up, which makes a thermostat connect again.
     assert await thermostat.was_closed()
     assert statuses == [UpstreamStatus.UNREACHABLE, UpstreamStatus.CONNECTED]
+    await until(lambda: gateway.is_reconnecting(SERIAL))
 
+    monkeypatch.setattr(gateway_server, "RECONNECT_TIMEOUT", 0.05)
     again: FakeThermostat = await connect()
     await again.login()
     assert gateway.is_relayed(SERIAL)
+    assert not gateway.is_reconnecting(SERIAL)
+    # It stayed online all the time.
+    assert (SERIAL, {"Online": False}) not in events
+
+    # A thermostat that hangs up by itself is offline at once.
+    await again.close()
+    await until(lambda: not gateway.connected)
+    assert not gateway.is_reconnecting(SERIAL)
+    assert events[-1] == (SERIAL, {"Online": False})
 
 
 async def test_retries_stop_when_the_thermostat_disconnects(

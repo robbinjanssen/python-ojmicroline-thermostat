@@ -542,8 +542,9 @@ class LocalAPI(ABC, Generic[_CloudT, _GatewayT]):
     def _thermostat(self, serial: str) -> Thermostat:
         """Build a thermostat from the snapshot and what it reported itself."""
         data = dict(self._snapshot[serial])
-        on_gateway = self.on_gateway(serial)
-        if on_gateway:
+        # One that is about to connect again still has what it reported: the
+        # cloud may call it offline meanwhile.
+        if self.on_gateway(serial) or self._gateway.is_reconnecting(serial):
             # The cloud does not know whether the thermostat is connected here,
             # nor what it measures: that is not known until it tells.
             data["Online"] = False

@@ -361,7 +361,7 @@ midnight, within the limits of the thermostat; `OJMicrolineScheduleError` says
 what does not fit. The thermostat acknowledges a schedule without telling
 whether it kept it, so the gateway makes it connect anew and compares the
 upload that follows. That takes up to a minute and a half, during which the
-thermostat is offline for a moment. When the upload does not come,
+thermostat cannot be reached for a moment. When the upload does not come,
 `OJMicrolineUnconfirmedError` tells that the schedule may or may not have
 been kept. This follows what one user reported for one thermostat; this
 library has not run it against a real thermostat yet.

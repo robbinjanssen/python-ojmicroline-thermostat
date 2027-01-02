@@ -273,7 +273,13 @@ minutes, with the login of the thermostat, and disconnects the thermostat
 once that login is answered, so the thermostat connects again and is relayed.
 Seen: the thermostat connected again about 60 seconds after the gateway
 closed its connection, and could not be reached in between. That is why a
-gateway that connects and stays silent is not worth a reconnect.
+gateway that connects and stays silent is not worth a reconnect. In issue 523
+of the integration, an OWD5 with firmware 1013W220 was back after 48 seconds.
+
+A thermostat that the gateway hung up on keeps counting as online for 90
+seconds, so it does not show as offline each time OJ's gateway was away for a
+moment. That holds for this reconnect, for one that reads back a schedule, and
+when OJ's gateway hangs up during a relay. It takes no command meanwhile.
 
 OJ's gateway gets 3 seconds to accept a connection, and 3 more to answer the
 login. For five minutes after it could not be reached, showed a certificate
