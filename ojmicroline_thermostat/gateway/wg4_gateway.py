@@ -257,7 +257,7 @@ class WG4Gateway(DeviceGateway[_WG4Link]):
         schedule, and it does not upload the schedule again by itself. So the
         gateway closes the connection once the thermostat accepted the
         command, and compares the days with what the thermostat uploads after
-        it connected anew. The thermostat is offline for that moment.
+        it connected anew. The thermostat cannot be reached for that moment.
 
         Args:
         ----

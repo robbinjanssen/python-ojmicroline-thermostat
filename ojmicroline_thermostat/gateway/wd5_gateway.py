@@ -273,8 +273,8 @@ class WD5Gateway(DeviceGateway[_WD5Link]):
         schedule, and it does not upload the schedule again by itself. So the
         gateway closes the connection once the thermostat accepted the
         command, and compares the active events with what the thermostat
-        uploads after it connected anew. The thermostat is offline for that
-        moment.
+        uploads after it connected anew. The thermostat cannot be reached for
+        that moment.
 
         Args:
         ----

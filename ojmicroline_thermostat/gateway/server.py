@@ -72,6 +72,9 @@ UPSTREAM_TIMEOUT = 3.0
 # How long OJ's gateway is left alone after it could not be used, and how
 # often it is tried again for a thermostat that is answered locally meanwhile.
 UPSTREAM_RETRY_INTERVAL = 300.0
+# How long a thermostat gets to connect again after the gateway hung up on it,
+# before it counts as offline. It takes up to about a minute.
+RECONNECT_TIMEOUT = 90.0
 
 # Every series numbers its messages in field 1, and answers a message with
 # that number and field 3: 1 accepts it.
@@ -114,7 +117,8 @@ class UpstreamStatus(StrEnum):
 
 # Called with a serial number and what its thermostat reports, in the names
 # and units of the thermostat JSON of the cloud API. "Online" tells whether
-# the thermostat is connected to the gateway.
+# the thermostat is connected to the gateway, or about to connect again after
+# the gateway hung up on it.
 StateListener = Callable[[str, dict[str, Any]], None]
 # Called when an attempt to reach OJ's gateway ends differently than the last.
 UpstreamListener = Callable[[UpstreamStatus], None]
@@ -337,6 +341,8 @@ class _Link:
     closed: bool = False
     # The thermostat connected again, which makes this connection a dead one.
     replaced: bool = False
+    # The gateway hangs up on the thermostat, which connects again by itself.
+    reconnecting: bool = False
     # What the thermostat still has to answer, in the order it was sent. The
     # thermostat answers in that order, which tells whose answer it is when
     # OJ's gateway and this one used the same number.
@@ -408,6 +414,9 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._links: dict[str, _LinkT] = {}
+        # The thermostats the gateway hung up on, until they are back or out of
+        # time.
+        self._reconnecting: dict[str, asyncio.TimerHandle] = {}
         self._sequence = _FIRST_SEQUENCE - 1
         # When OJ's gateway could not be reached, on the clock of the loop,
         # and when it did not answer the login of a thermostat, by serial
@@ -437,6 +446,14 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     def connected(self) -> frozenset[str]:
         """Return the serial numbers of the thermostats that are connected."""
         return frozenset(self._links)
+
+    def is_reconnecting(self, serial: str) -> bool:
+        """Return whether a thermostat is about to connect again.
+
+        The gateway hung up on it a moment ago, for a reason of its own. It
+        takes no command until it is back.
+        """
+        return serial in self._reconnecting
 
     def is_relayed(self, serial: str) -> bool:
         """Return whether a thermostat is connected to OJ's gateway as well."""
@@ -478,6 +495,9 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for serial, timer in list(self._reconnecting.items()):
+            timer.cancel()
+            self._offline(serial)
         # Every connection is closed by now; a stuck one must not hold this up.
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_STOP_TIMEOUT):
@@ -785,6 +805,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
         """
         self._readbacks[link.serial] = (link, readback)
         self._event("Reconnecting thermostat %s to read back its schedule", link.serial)
+        link.reconnecting = True
         self._close(link)
 
     def _uploaded_schedule(self, link: _LinkT, schedule: bytes) -> None:
@@ -1020,6 +1041,7 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             "OJ's gateway can be used again; reconnecting thermostat %s", link.serial
         )
         # The thermostat connects again by itself, and is relayed then.
+        link.reconnecting = True
         link.writer.close()
 
     # --- Relaying a thermostat to OJ's gateway --------------------------------
@@ -1347,7 +1369,13 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     async def _pass_down(self, upstream: asyncio.StreamReader, link: _LinkT) -> None:
         """Pass the messages of OJ's gateway on to a thermostat."""
         while True:
-            await self._hand_down(link, await read_frame(upstream))
+            try:
+                body = await read_frame(upstream)
+            except (asyncio.IncompleteReadError, OSError, ValueError):
+                # This ends the relay, which makes the thermostat connect again.
+                link.reconnecting = True
+                raise
+            await self._hand_down(link, body)
 
     async def _hand_down(self, link: _LinkT, body: bytes) -> None:
         """Pass one message of OJ's gateway on to a thermostat."""
@@ -1411,6 +1439,9 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
             # does, so the connection is dropped at once.
             previous.replaced = True
             self._close(previous, abort=True)
+        timer = self._reconnecting.pop(link.serial, None)
+        if timer is not None:
+            timer.cancel()
         self._event(
             "Thermostat %s logged in; it is %s",
             link.serial,
@@ -1424,10 +1455,22 @@ class DeviceGateway(ABC, Generic[_LinkT]):  # pylint: disable=too-many-instance-
     def _disconnected(self, link: _LinkT) -> None:
         self._close(link)
         # A newer connection of the same thermostat keeps it online.
-        if self._links.get(link.serial) is link:
-            del self._links[link.serial]
-            self._event("Thermostat %s is offline", link.serial)
-            self._notify(self.on_state, link.serial, {"Online": False})
+        if self._links.get(link.serial) is not link:
+            return
+        del self._links[link.serial]
+        if link.reconnecting and self._server is not None:
+            self._event("Waiting for thermostat %s to connect again", link.serial)
+            self._reconnecting[link.serial] = asyncio.get_running_loop().call_later(
+                RECONNECT_TIMEOUT, self._offline, link.serial
+            )
+            return
+        self._offline(link.serial)
+
+    def _offline(self, serial: str) -> None:
+        """Tell that a thermostat is gone."""
+        self._reconnecting.pop(serial, None)
+        self._event("Thermostat %s is offline", serial)
+        self._notify(self.on_state, serial, {"Online": False})
 
     @staticmethod
     def _close(link: _Link, *, abort: bool = False) -> None:

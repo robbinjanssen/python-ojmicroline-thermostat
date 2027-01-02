@@ -143,6 +143,11 @@ work on a branch.
     locally; the other thermostats are still tried. The retry sends the
     login too: a thermostat is only made to connect again for a gateway
     that answers it.
+  - A thermostat the gateway hangs up on by itself connects again within a
+    minute. Set `_Link.reconnecting` before doing so: it then stays online
+    for `RECONNECT_TIMEOUT` instead of showing as offline each time.
+    `is_reconnecting()` tells; it is not in `connected`, so its commands
+    take the same route as those of a thermostat that is away.
   - After the login nothing else tells that OJ's gateway fell silent: its
     connection can stay open. Every message of a relayed thermostat that
     OJ's gateway answers (`_wants_answer()`) is noted in `_Link.awaiting`

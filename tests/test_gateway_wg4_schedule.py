@@ -518,6 +518,8 @@ async def test_set_schedule(
     again = await _connected(connect, schedule)
     await task
     assert gateway.history[-1].endswith(f"Thermostat {SERIAL} kept the new schedule")
+    # It did not show as offline while it connected anew.
+    assert (SERIAL, {"Online": False}) not in events
     assert SERIAL not in gateway._readbacks  # pylint: disable=protected-access
 
     # The next command starts from the new schedule.
