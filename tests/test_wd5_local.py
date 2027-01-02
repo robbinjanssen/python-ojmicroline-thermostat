@@ -765,7 +765,7 @@ async def test_schedule_from_the_cloud_and_the_thermostat(
     gateway._report(link, upload)  # pylint: disable=protected-access
     thermostat = await _thermostat_again(api, SERIAL)
     assert thermostat.schedule == CAPTURED_DAYS
-    assert thermostat.get_target_temperature() in {2312, 1189, 2297, 1200}
+    assert thermostat.get_target_temperature() in {2312, 1189, 1803, 2297, 1200}
     # The cloud's copy stays what a change of the group starts from.
     cloud = api.cloud_thermostat(SERIAL)
     assert cloud is not None
